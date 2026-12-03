@@ -8,9 +8,11 @@ shipped-broken file before a user installs the plugin from GitHub.
 
 Checks:
   1. Every Lineuparr/*.py byte-compiles.
-  2. Every Lineuparr/*_lineup.json: valid JSON, filename shape, non-empty
-     categories dict, list-valued categories, no duplicate channel names within
-     a category, channels carry name + number.
+  2. Every Lineuparr/*_lineup.json passes the checks an uploaded lineup gets
+     (Lineuparr/lineup_library.py): a {CC}_{Provider}_lineup.json name with a
+     two-letter country, valid JSON, a non-empty categories dict of lists, no
+     duplicate channel names within a category, channels carry name + number,
+     and the size and type limits.
   3. plugin.json: valid JSON, fields == [] (settings live in Plugin.fields),
      actions present, manifest version matches PLUGIN_VERSION in plugin.py,
      manifest field labels use BMP-only emoji.
@@ -20,6 +22,7 @@ Exit code 0 = all checks passed, 1 = one or more failures (each printed).
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import py_compile
 import re
@@ -29,7 +32,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 PLUGIN_DIR = ROOT / "Lineuparr"
 EM_DASH = "\u2014"
-FILENAME_RE = re.compile(r"^[A-Z]{2,}_.+_lineup\.json$")
 PY_VERSION_RE = re.compile(r'PLUGIN_VERSION\s*=\s*"([^"]+)"')
 
 errors: list[str] = []
@@ -47,41 +49,37 @@ def check_python_compiles() -> None:
             err(f"py_compile failed: {py.name}: {e}")
 
 
+def _lineup_library():
+    """Load Lineuparr/lineup_library.py by path: stdlib only, so no Django needed.
+
+    Uploaded lineups are checked by the same functions at import time, so a
+    rule changed in one place cannot drift from the other.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "lineuparr_lineup_library", PLUGIN_DIR / "lineup_library.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def check_lineups() -> None:
     files = sorted(PLUGIN_DIR.glob("*_lineup.json"))
     if not files:
         err("no *_lineup.json files found")
         return
+    library = _lineup_library()
     for path in files:
-        if not FILENAME_RE.match(path.name):
-            err(f"{path.name}: filename will not parse as <CC>_<name>_lineup.json")
+        problem = library.validate_name(path.name)
+        if problem:
+            err(f"{path.name}: {problem}")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as e:
             err(f"{path.name}: invalid JSON: {e}")
             continue
-        cats = data.get("categories")
-        if not isinstance(cats, dict) or not cats:
-            err(f"{path.name}: missing or empty 'categories' dict")
-            continue
-        for cat_name, channels in cats.items():
-            if not isinstance(channels, list):
-                err(f"{path.name}: category '{cat_name}' must be a list")
-                continue
-            seen: dict[str, int] = {}
-            for i, ch in enumerate(channels):
-                if not isinstance(ch, dict):
-                    err(f"{path.name}: {cat_name}[{i}] is not an object")
-                    continue
-                name = ch.get("name")
-                if not name:
-                    err(f"{path.name}: {cat_name}[{i}] missing 'name'")
-                if "number" not in ch:
-                    err(f"{path.name}: channel '{name}' in '{cat_name}' missing 'number'")
-                seen[name] = seen.get(name, 0) + 1
-            dups = [f"{n!r} x{c}" for n, c in seen.items() if c > 1]
-            if dups:
-                err(f"{path.name}: duplicate names in '{cat_name}': {', '.join(dups)}")
+        errors, _warnings = library.validate_data(data)
+        for message in errors:
+            err(f"{path.name}: {message}")
 
 
 def check_manifest() -> None:

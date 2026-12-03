@@ -51,8 +51,20 @@ a foreign stream attaching to one of these channels.
 Hyphens in the provider part become spaces in the dropdown label, so
 `US_Verizon-FIOS_lineup.json` reads as "Verizon FIOS (US)".
 
-Place the file in the plugin directory, `/data/plugins/lineuparr/`, and it
-appears in the **Lineup File** dropdown.
+The name is enforced when you upload a lineup: exactly two capital letters,
+an underscore, a provider part made of letters, digits, hyphens, dots and
+underscores, then `_lineup.json`. A file named any other way is refused.
+
+To use the file, upload it in the plugin settings (**Upload Lineup File**, Save,
+then **Import Lineup**) and press refresh on the Plugins page; it then appears
+in the **Lineup File** dropdown, marked *uploaded*. The steps are in the
+[user guide](USER-GUIDE.md#uploading-your-own-lineup). Uploading needs
+Dispatcharr 0.34 or newer.
+
+Copying a file into the plugin directory, `/data/plugins/lineuparr/`, still
+works, but that directory is replaced on every plugin update and the file is
+lost with it. Uploaded lineups are kept in the plugin's data folder and survive
+updates.
 
 ---
 

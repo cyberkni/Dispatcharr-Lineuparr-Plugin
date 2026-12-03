@@ -89,6 +89,10 @@ WRITES_BUT_REMOVES_NOTHING = {
     "apply_logo_match",
     "resort_streams",
     "clear_csv_exports",
+    # Copies a checked upload into the plugin's lineup library. No channel data.
+    "import_lineup",
+    # Deletes one uploaded lineup file, never a shipped one, and no channel data.
+    "delete_uploaded_lineup",
 }
 
 

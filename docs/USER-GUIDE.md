@@ -22,6 +22,7 @@ it does and how to install it.
 - [Adding a second provider](#adding-a-second-provider)
 - [Keeping channels up to date](#keeping-channels-up-to-date)
 - [Using more than one lineup](#using-more-than-one-lineup)
+- [Uploading your own lineup](#uploading-your-own-lineup)
 - [Requesting a lineup](#requesting-a-lineup)
 - [Custom aliases](#custom-aliases)
 - [Country matching](#country-matching)
@@ -60,7 +61,8 @@ order, so a setting is listed where you will find it on screen.
 
 | Setting | Type | Default | What it does |
 |---------|------|---------|--------------|
-| Lineup File | select | `DirecTV Premier (US)` | The provider lineup to mirror. The list is built from the `*_lineup.json` files in the plugin directory. The two-letter country code at the front of the filename is also what the country filter compares a stream against. |
+| Lineup File | select | `DirecTV Premier (US)` | The provider lineup to mirror. The list holds the lineups shipped with the plugin and any you have uploaded, which are marked *uploaded*. The two-letter country code at the front of the filename is also what the country filter compares a stream against. |
+| Upload Lineup File | file | *(empty)* | A lineup of your own to add to the list. Choose the file, press Save, then press **Import Lineup**. See [Uploading your own lineup](#uploading-your-own-lineup). |
 | M3U Source | select | `All sources` | Which M3U account's streams to match against. Leave it on All to use every active source. Accounts switched off in Dispatcharr are never listed or matched. The list is built when the settings page loads, so reload the Plugins page after adding an M3U account. |
 | EPG Sources for Matching | pick list | *(empty)* | Which guide sources to match against, in priority order: a source picked earlier wins when two sources carry the same channel. Empty means all of them, in the priority order configured in Dispatcharr. Entries ending in a count, such as `guru-* (4 sources)`, are wildcards that select every source whose name fits; they are offered when a shared name start or end fits two or more sources. A new pick goes to the end, so to move a source up, remove the entries above it and pick them again. The list is read when the plugin loads: after adding an EPG source, press the refresh control on the Plugins page. |
 | Channel Profiles | pick list | *(empty)* | Channel profiles that synced channels are enabled in. Empty leaves profiles alone. Pick one or more. Lineuparr only adds channels to these profiles and never removes a channel from any profile, although a deleted channel leaves every profile. The list is read when the plugin loads: after creating a profile, press the refresh control on the Plugins page. |
@@ -201,6 +203,8 @@ The button colour says what the action can do to your data.
 | **Re-sort Streams by Quality** | Orange | Re-orders the streams a channel already has, using the newest quality data. No stream is added or removed. See [IPTV Checker integration](#iptv-checker-integration). |
 | **Clear CSV Exports** | Orange | Deletes every `lineuparr_*.csv` file in `/data/exports`, however new. It touches no channel, stream or guide, and ignores Delete CSV Exports Older Than. |
 | **Email Report Now** | Cyan | Sends the newest report already on disk. It does not run a match. See [Reports](#reports). |
+| **Import Uploaded Lineup** | Orange | Checks the file chosen in Upload Lineup File and adds it to the Lineup File list. It writes no channel, stream or guide. See [Uploading your own lineup](#uploading-your-own-lineup). |
+| **Delete Uploaded Lineup** | Orange | Deletes the selected lineup if it is one you uploaded. Shipped lineups cannot be deleted, and channels already created from it are not touched. Asks first. |
 
 **Single Channel Match** scopes Preview Stream Match, Apply Stream Match Only,
 Apply EPG Match and Assign Logos to one channel. Full Sync always runs the whole
@@ -287,9 +291,40 @@ Lineuparr works from one lineup file at a time. To cover several providers in
 one country, choose a combined lineup: `US_Combined` merges DirecTV, DISH and
 Verizon into one de-duplicated lineup, and `UK_Combined` merges Freeview and Sky
 TV. For a mix that is not shipped, such as US and Canadian channels together, you
-can write your own lineup file (see the [lineup file format](LINEUP-FORMAT.md))
-and give individual channels their own country, or ask for a combined file to be
-added.
+can write your own lineup file (see the [lineup file format](LINEUP-FORMAT.md)),
+give individual channels their own country, and
+[upload it](#uploading-your-own-lineup), or ask for a combined file to be added.
+
+---
+
+## Uploading your own lineup
+
+Needs Dispatcharr 0.34 or newer.
+
+1. Write the lineup as described in the [lineup file format](LINEUP-FORMAT.md)
+   and name it `{CC}_{Provider}_lineup.json`, for example
+   `US_MyProvider_lineup.json`.
+2. In the plugin settings, under **Lineup & Sources**, choose the file in
+   **Upload Lineup File**, then press **Save**.
+3. Press **📥 Import Lineup**. The plugin checks the file and reports its
+   country, categories and channel count, or says exactly what is wrong with it.
+4. Press the refresh control on the Plugins page. The lineup now appears in
+   **Lineup File**, marked *uploaded*. Pick it, save, and carry on with Validate
+   Settings and Preview Stream Match as usual.
+
+The name is enforced, not repaired: a file named any other way is refused, and
+you rename it and upload it again. The country code in the name is what keeps
+streams from other countries off the lineup's channels, so a lineup without one
+would match far too widely. The file may be up to 2 MB and 5,000 channels.
+
+Imported lineups live in `/data/plugins/_data/lineuparr/lineups/`, apart from
+the shipped ones, so they survive plugin updates and never replace a shipped
+lineup. An upload may share a shipped lineup's filename; both stay in the list,
+and the uploaded one is marked. Importing a file with the same name as an
+earlier upload replaces that upload.
+
+To remove one, select it in **Lineup File** and press **🗑️ Delete Uploaded**.
+Channels already created from it are left as they are.
 
 ---
 
@@ -714,5 +749,5 @@ could not reach the server, the plugin keeps the id and retries.
 | Private state (saved state, progress) | `/data/plugins/_data/lineuparr/`, named for the plugin key; see [Where Lineuparr keeps its files](../README.md#where-lineuparr-keeps-its-files) in the README |
 | Operation lock | `/data/plugins/_data/lineuparr.operation.lock`, beside the data folder |
 | Plugin directory | `/data/plugins/lineuparr/` inside the Dispatcharr data volume |
-| Lineup files | the same plugin directory, named `{CC}_{Provider}_lineup.json` |
+| Lineup files | shipped: the same plugin directory, named `{CC}_{Provider}_lineup.json`; uploaded: `/data/plugins/_data/lineuparr/lineups/`, kept across plugin updates |
 | Logs | `docker logs dispatcharr \| grep "Lineuparr"` |

@@ -22,7 +22,7 @@ from .fuzzy_matcher import (FuzzyMatcher, has_upgrade_quality, detect_category_c
                             detect_name_country_prefix, country_codes_in_text)
 from .aliases import CHANNEL_ALIASES, COUNTRY_ALIASES
 from .progress_status import save_progress_atomic, load_progress, build_status_message, format_local_timestamp
-from . import lineuparr_fields, notify_bridge, report_count, reports
+from . import lineup_library, lineuparr_fields, notify_bridge, report_count, reports
 from .usage_client import UsageReporter, jsonl_sum, load_plugin_settings, with_usage_field
 
 try:
@@ -545,11 +545,11 @@ class Plugin:
     @property
     def fields(self):
         """Dynamically generate field definitions with current options."""
-        # Discover lineup files
-        plugin_dir = os.path.dirname(__file__)
+        # Discover lineup files: the shipped ones in the code folder, then the
+        # ones uploaded into the library in the plugin data folder.
         lineup_options = []
         lineup_metadata = {}
-        for f in sorted(glob(os.path.join(plugin_dir, "*_lineup.json"))):
+        for value, f, origin in self._iter_lineup_files():
             fname = os.path.basename(f)
             try:
                 with open(f, 'r', encoding='utf-8') as fh:
@@ -563,8 +563,10 @@ class Plugin:
                     else:
                         base = f"{data.get('package', fname)} ({chans} channels)"
                     label = f"{base} - {date_str}" if date_str else base
-                    lineup_options.append({"value": fname, "label": label})
-                    lineup_metadata[fname] = {
+                    if origin == "uploaded":
+                        label += " · uploaded"
+                    lineup_options.append({"value": value, "label": label})
+                    lineup_metadata[value] = {
                         "description": data.get("description", ""),
                     }
             except Exception:
@@ -626,7 +628,7 @@ class Plugin:
                 "type": "select",
                 "default": "US_DirecTV-Premier_lineup.json",
                 "options": lineup_options,
-                "help_text": "Select a provider channel lineup to mirror. Channels, groups, and numbering are based on this file.",
+                "help_text": "Select a provider channel lineup to mirror. Channels, groups, and numbering are based on this file. Lineups you uploaded and imported are marked 'uploaded'.",
             },
             {
                 "id": "m3u_sources",
@@ -865,7 +867,8 @@ class Plugin:
             settings = (context or {}).get("settings") or {}
             fields, built = lineuparr_fields.form_034(
                 flat, settings, self._profile_names(), _clean_json_text,
-                epg_source_names=self._epg_source_names())
+                epg_source_names=self._epg_source_names(),
+                upload_field=self._lineup_data_dir() is not None)
             self._built_form_ids = built
             return fields
         except Exception as exc:
@@ -928,6 +931,8 @@ class Plugin:
                 "resort_streams": self._resort_streams,
                 "clear_csv_exports": self._clear_csv_exports,
                 "email_report": self._email_report,
+                "import_lineup": self._import_lineup,
+                "delete_uploaded_lineup": self._delete_uploaded_lineup,
                 # Legacy actions (no UI buttons, kept for API compatibility)
                 "preview_groups": self._preview_groups,
                 "sync_groups": self._sync_groups,
@@ -996,23 +1001,56 @@ class Plugin:
     # HELPERS
     # ========================================================================
 
+    @staticmethod
+    def _lineup_code_dir():
+        return os.path.dirname(os.path.abspath(__file__))
+
+    @staticmethod
+    def _lineup_data_dir():
+        """The plugin data folder that holds uploaded lineups, or None.
+
+        None in the legacy storage layout (Dispatcharr 0.33, or a data folder
+        that could not be resolved): uploads are then not offered, and nothing
+        is ever written under /data for them.
+        """
+        layout = getattr(PluginConfig, "STORAGE_LAYOUT", None)
+        if layout is None or getattr(layout, "legacy", True) or not getattr(layout, "data_dir", None):
+            return None
+        return layout.data_dir
+
+    def _iter_lineup_files(self):
+        """Yield ``(setting value, path, origin)`` for every lineup: shipped, then uploaded."""
+        for f in sorted(glob(os.path.join(self._lineup_code_dir(), "*_lineup.json"))):
+            yield os.path.basename(f), f, "shipped"
+        for name, path in lineup_library.list_user_lineups(self._lineup_data_dir()):
+            yield lineup_library.user_value(name), path, "uploaded"
+
+    def _resolve_lineup_path(self, value):
+        """The file a Lineup File setting names. Raises ValueError for an unsafe value."""
+        return lineup_library.resolve(value, self._lineup_code_dir(), self._lineup_data_dir())
+
+    def _lineup_exists(self, value):
+        try:
+            return os.path.isfile(self._resolve_lineup_path(value))
+        except ValueError:
+            return False
+
     def _load_lineup(self, settings, logger):
         """Load and parse the selected lineup JSON file."""
         lineup_file = settings.get("lineup_file", "")
-        plugin_dir = os.path.realpath(os.path.dirname(__file__))
-        filepath = os.path.realpath(os.path.join(plugin_dir, lineup_file))
-
-        # Prevent path traversal
-        if not filepath.startswith(plugin_dir + os.sep):
-            raise ValueError(f"Lineup file path escapes plugin directory: {lineup_file}")
-
-        detail = settings.get("category_detail", "normal")
-        cache_key = f"{filepath}:{detail}"
-        if self._lineup_cache and self._lineup_cache_file == cache_key:
-            return self._lineup_cache
+        # Refuses any value that would reach outside the code folder (shipped
+        # lineups) or the library (uploaded lineups, "user/<name>").
+        filepath = self._resolve_lineup_path(lineup_file)
 
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Lineup file not found: {lineup_file}")
+
+        detail = settings.get("category_detail", "normal")
+        # The modification time is in the key so that re-importing an uploaded
+        # lineup under the same name is read again rather than served stale.
+        cache_key = f"{filepath}:{os.path.getmtime(filepath)}:{detail}"
+        if self._lineup_cache and self._lineup_cache_file == cache_key:
+            return self._lineup_cache
 
         with open(filepath, 'r', encoding='utf-8') as f:
             data = json.load(f)
@@ -1134,7 +1172,9 @@ class Plugin:
     def _parse_lineup_filename(self, filename):
         """Extract country code and provider from lineup filename.
         Format: {CC}_{Provider}_lineup.json
-        Returns (country_code, provider) or (None, None) if format doesn't match."""
+        Returns (country_code, provider) or (None, None) if format doesn't match.
+        An uploaded lineup's setting value ("user/<filename>") is read by its filename."""
+        filename = lineup_library.basename(filename or "")
         match = re.match(r'^([A-Z]{2})_(.+)_lineup\.json$', filename)
         if match:
             return match.group(1), match.group(2)
@@ -2568,14 +2608,15 @@ class Plugin:
         if not lineup_file:
             results.append({"Setting": "Lineup File", "Value": "(none)", "Status": "ERROR: No lineup file selected"})
             errors += 1
-        elif os.path.exists(os.path.join(os.path.dirname(__file__), lineup_file)):
-            filepath = os.path.join(os.path.dirname(__file__), lineup_file)
+        elif self._lineup_exists(lineup_file):
+            filepath = self._resolve_lineup_path(lineup_file)
             try:
                 with open(filepath, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                 cats = len(data.get("categories", {}))
                 chans = sum(len(v) for v in data.get("categories", {}).values())
-                results.append({"Setting": "Lineup File", "Value": lineup_file, "Status": f"OK ({cats} categories, {chans} channels)"})
+                origin = "uploaded" if lineup_library.is_user_value(lineup_file) else "shipped"
+                results.append({"Setting": "Lineup File", "Value": lineup_file, "Status": f"OK ({origin}, {cats} categories, {chans} channels)"})
             except Exception as e:
                 results.append({"Setting": "Lineup File", "Value": lineup_file, "Status": f"ERROR: {e}"})
                 errors += 1
@@ -2763,18 +2804,14 @@ class Plugin:
         return action_result(status, msg, data=results)
 
     def _scan_lineups(self, settings, logger):
-        """Discover available lineup JSON files."""
-        plugin_dir = os.path.dirname(__file__)
-        # Find all JSON files that look like lineups (contain "categories" key)
-        lineup_files = glob(os.path.join(plugin_dir, "*.json"))
-        # Exclude plugin.json
-        lineup_files = [f for f in lineup_files if os.path.basename(f) != "plugin.json"]
+        """Discover available lineup JSON files, shipped and uploaded."""
+        lineup_files = list(self._iter_lineup_files())
 
         if not lineup_files:
             return {"status": "error", "error": "No lineup JSON files found in plugin directory."}
 
         results = []
-        for f in lineup_files:
+        for value, f, origin in lineup_files:
             fname = os.path.basename(f)
             try:
                 with open(f, 'r', encoding='utf-8') as fh:
@@ -2783,7 +2820,8 @@ class Plugin:
                 if not cats or not isinstance(cats, dict):
                     continue  # Not a lineup file
                 results.append({
-                    "File": fname,
+                    "File": value,
+                    "Origin": origin,
                     "Package": data.get("package", "Unknown"),
                     "Date": data.get("date", "N/A"),
                     "Categories": len(cats),
@@ -4499,3 +4537,62 @@ class Plugin:
                     logger.error(f"{LOG_PREFIX} Failed to delete {f}: {e}")
 
         return {"status": "ok", "message": f"Removed {removed} CSV export file(s)."}
+
+    def _import_lineup(self, settings, logger):
+        """Check the file uploaded in Upload Lineup File and copy it into the library.
+
+        The upload lands in Dispatcharr's own staging folder, which the next
+        upload empties, so the lineup is copied into <data dir>/lineups/ where it
+        stays across uploads and plugin updates. It writes no channel data.
+        """
+        data_dir = self._lineup_data_dir()
+        if data_dir is None:
+            return action_result("error", "Uploading lineups needs Dispatcharr 0.34 or newer, with the plugin data folder available.")
+        if not self._acquire_lock(logger):
+            return action_result("error", "Another Lineuparr operation is running. Try again when it has finished.")
+        try:
+            result = lineup_library.import_upload(settings.get(lineup_library.UPLOAD_FIELD_ID), data_dir)
+        except lineup_library.LineupError as exc:
+            logger.warning(f"{LOG_PREFIX} Lineup import refused: {exc}")
+            return action_result("error", str(exc))
+        finally:
+            self._release_lock(logger)
+
+        # A lineup imported again under the same name must be read afresh.
+        self._lineup_cache = None
+        self._lineup_cache_file = None
+        summary = result["summary"]
+        cc, _ = self._parse_lineup_filename(result["filename"])
+        verb = "Replaced the earlier upload of" if result["replaced"] else "Imported"
+        lines = [
+            (f"{verb} {result['filename']} (country {cc}): "
+             f"{summary['categories']} categories, {summary['channels']} channels."),
+            f"Saved to {result['path']}.",
+            "Press refresh on the Plugins page, then pick it from Lineup File, where it is marked 'uploaded'.",
+        ]
+        if result["warnings"]:
+            lines.append("Warnings:\n- " + "\n- ".join(result["warnings"]))
+        logger.info(f"{LOG_PREFIX} {lines[0]}")
+        return action_result("ok", "\n".join(lines))
+
+    def _delete_uploaded_lineup(self, settings, logger):
+        """Delete the selected lineup if it is an uploaded one. Shipped lineups are refused."""
+        data_dir = self._lineup_data_dir()
+        if data_dir is None:
+            return action_result("error", "Uploaded lineups need Dispatcharr 0.34 or newer, with the plugin data folder available.")
+        value = settings.get("lineup_file", "")
+        if not self._acquire_lock(logger):
+            return action_result("error", "Another Lineuparr operation is running. Try again when it has finished.")
+        try:
+            path = lineup_library.delete_user_lineup(value, data_dir)
+        except lineup_library.LineupError as exc:
+            return action_result("error", str(exc))
+        finally:
+            self._release_lock(logger)
+        self._lineup_cache = None
+        self._lineup_cache_file = None
+        logger.info(f"{LOG_PREFIX} Deleted uploaded lineup {path}")
+        return action_result(
+            "ok",
+            f"Deleted {lineup_library.basename(value)}. Channels already created from it are unchanged. "
+            "Pick another lineup in Lineup File, then press refresh on the Plugins page to remove it from the list.")

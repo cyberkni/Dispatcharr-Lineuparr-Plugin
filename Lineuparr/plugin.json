@@ -6,7 +6,7 @@
   "license": "MIT",
   "repo_url": "https://github.com/PiratesIRC/Dispatcharr-Lineuparr-Plugin",
   "help_url": "https://github.com/PiratesIRC/Dispatcharr-Lineuparr-Plugin",
-  "min_dispatcharr_version": "v0.20.0",
+  "min_dispatcharr_version": "v0.34.0",
   "manifest_version": 1,
   "capabilities": ["outbound_network", "filesystem_write", "background_tasks"],
   "_fields_note": "Settings fields are defined dynamically by the Plugin.fields property in plugin.py (the single source of truth : it builds live dropdowns for lineups, M3U/EPG sources and profiles). Dispatcharr only falls back to a manifest 'fields' array when the plugin provides none, so it is intentionally omitted here to prevent drift.",
@@ -114,6 +114,25 @@
       "button_color": "orange",
       "confirm": {
         "message": "Delete every Lineuparr CSV export in /data/exports? Your channels, streams and guides are not affected."
+      }
+    },
+    {
+      "id": "import_lineup",
+      "label": "Import Uploaded Lineup",
+      "button_label": "📥 Import Lineup",
+      "description": "Checks the file chosen in Upload Lineup File and adds it to the Lineup File list as an uploaded lineup. The file must be named {CC}_{Provider}_lineup.json. It writes no channel, stream or guide.",
+      "button_variant": "filled",
+      "button_color": "orange"
+    },
+    {
+      "id": "delete_uploaded_lineup",
+      "label": "Delete Uploaded Lineup",
+      "button_label": "🗑️ Delete Uploaded",
+      "description": "Deletes the lineup selected in Lineup File if it is one you uploaded. Shipped lineups cannot be deleted. Channels already created from it are not touched.",
+      "button_variant": "filled",
+      "button_color": "orange",
+      "confirm": {
+        "message": "Delete the selected uploaded lineup file? Your channels, streams and guides are not affected."
       }
     },
     {

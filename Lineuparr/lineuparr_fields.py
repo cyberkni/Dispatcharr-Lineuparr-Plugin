@@ -64,6 +64,26 @@ WILDCARD_SEPARATORS = "-_. "
 ALIAS_ROWS_ID = "custom_alias_rows"
 ALIAS_TEXT_ID = "custom_aliases"
 
+# The lineup upload. A ``file`` field exists only in the 0.34 form: 0.33 drops
+# the type, and an upload has nowhere to go without the plugin data folder.
+# Keep the id equal to lineup_library.UPLOAD_FIELD_ID, which reads the setting.
+LINEUP_FILE_ID = "lineup_file"
+UPLOAD_ID = "lineup_upload"
+UPLOAD_FIELD = {
+    "id": UPLOAD_ID,
+    "label": "Upload Lineup File",
+    "type": "file",
+    "accept": ".json",
+    "max_size": 2 * 1024 * 1024,
+    "help_text": (
+        "Add a lineup of your own. Name it {CC}_{Provider}_lineup.json, for example "
+        "US_MyProvider_lineup.json (see the lineup file format), choose it here, press "
+        "Save, then press Import Lineup. Files named any other way are refused. "
+        "Imported lineups are kept in the plugin data folder, so they survive plugin "
+        "updates; press refresh on the Plugins page to see one in Lineup File."
+    ),
+}
+
 NEW_FIELDS = {
     PROFILE_LIST_ID: {
         "label": "Channel Profiles",
@@ -267,7 +287,7 @@ def _stored_list(settings, new_id):
 
 
 def pick_list_fields(flat_fields, settings=None, profile_names=(), clean=None,
-                     epg_source_names=()):
+                     epg_source_names=(), upload_field=False):
     """Return ``(fields, built_ids)``: the flat form with channel_profiles and
     epg_sources as pick lists and custom_aliases as a table (when its JSON
     fits), each under its new id, and the set of new ids built. The input is not
@@ -276,7 +296,8 @@ def pick_list_fields(flat_fields, settings=None, profile_names=(), clean=None,
     ``settings`` are the saved settings; a new field's default is built from the
     old text setting, so an install that never saved the new field keeps its
     values. ``clean`` strips paste artifacts from the JSON text (the plugin's
-    ``_clean_json_text``).
+    ``_clean_json_text``). ``upload_field`` adds the lineup upload right after
+    the Lineup File select.
     """
     settings = settings or {}
     clean = clean or (lambda s: (s or "").strip())
@@ -338,6 +359,8 @@ def pick_list_fields(flat_fields, settings=None, profile_names=(), clean=None,
             built.add(ALIAS_ROWS_ID)
             continue
         out.append(copy.deepcopy(field))
+        if fid == LINEUP_FILE_ID and upload_field:
+            out.append(copy.deepcopy(UPLOAD_FIELD))
     return out, built
 
 
@@ -399,10 +422,11 @@ def _split_help(item, section):
     return extra
 
 
-def form_034(flat_fields, settings=None, profile_names=(), clean=None, epg_source_names=()):
+def form_034(flat_fields, settings=None, profile_names=(), clean=None, epg_source_names=(),
+             upload_field=False):
     """The whole 0.34 form and the set of new ids it holds."""
     fields, built = pick_list_fields(flat_fields, settings, profile_names, clean,
-                                     epg_source_names)
+                                     epg_source_names, upload_field)
     return sectioned_fields(fields), built
 
 

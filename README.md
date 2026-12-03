@@ -84,7 +84,7 @@ Over 200 built-in channel aliases, plus your own in JSON. Every setting and acti
 
 The beIN MENA lineup is regional rather than single country, so its country filtering is partial. Its filename country code is QA, which rejects streams tagged for a country outside the region: an Australian, Belgian or French beIN feed will not attach to one of its channels. Streams tagged for another Middle East or North Africa country, and streams tagged AR for Arabic, are treated as untagged and are kept, which is deliberate because those are the tags the region's own feeds carry.
 
-These are community-compiled channel lists based on publicly available provider lineup information. You can write your own: see the [lineup file format](docs/LINEUP-FORMAT.md).
+These are community-compiled channel lists based on publicly available provider lineup information. You can write your own (see the [lineup file format](docs/LINEUP-FORMAT.md)) and upload it from the plugin settings, as described in [uploading your own lineup](docs/USER-GUIDE.md#uploading-your-own-lineup).
 
 The Verizon FiOS ZIP 11743 lineup is the one to look at if you are writing your own: 434 of its channels carry their own alias lists, which is the per-channel `aliases` array described in that format guide. The three Spectrum Tampa Bay lineups use the same array on every channel.
 
@@ -184,6 +184,8 @@ Inside the data folder:
 - `lineuparr_progress.json`: the progress of the running or last action, read by Show Status.
 - `lineuparr_channel_counts.jsonl`: the Channels Created tally, one line per finished sync. It is append only. Its offsets file and lock are kept beside it in the same folder.
 - `usage/lineuparr/`: the usage reporter's install id and send record.
+- `lineups/`: lineups you uploaded and imported, kept across plugin updates. See [uploading your own lineup](docs/USER-GUIDE.md#uploading-your-own-lineup).
+- `_uploads/lineup_upload/`: where Dispatcharr puts the file chosen in Upload Lineup File until it is imported. Dispatcharr manages this folder, and each upload replaces the one before.
 
 Beside the data folder, in `/data/plugins/_data/`:
 
@@ -195,7 +197,7 @@ Outside the data folder:
 - `/data/exports/`: the CSV exports. Seven plugins share this folder, and Lineuparr deletes only its own `lineuparr_*.csv` files from it.
 - `/data/lineuparr/report_count.json`: the count of reports built. Newsflasharr reads it at this fixed path, so it stays there.
 
-Delete data on uninstall removes the data folder, with the tally and the install id in it. It does not remove the shared reports folder, `/data/exports` or the lock beside the data folder. Once `migrated.json` shows no failed copy, the old `/data` files can be removed by hand, provided no old file has changed since the time recorded in `migrated.json`, because a process still running the previous version keeps writing them.
+Delete data on uninstall removes the data folder, with the tally, the install id and your uploaded lineups in it. It does not remove the shared reports folder, `/data/exports` or the lock beside the data folder. Once `migrated.json` shows no failed copy, the old `/data` files can be removed by hand, provided no old file has changed since the time recorded in `migrated.json`, because a process still running the previous version keeps writing them.
 
 ## License
 
