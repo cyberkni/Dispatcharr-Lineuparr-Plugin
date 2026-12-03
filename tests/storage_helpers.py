@@ -15,18 +15,21 @@ STATE_NAMES = (
 
 class Log:
     def __init__(self):
-        self.infos, self.warnings, self.errors = [], [], []
+        self.infos, self.warnings, self.errors, self.debugs = [], [], [], []
 
     def info(self, *a):
         self.infos.append(a)
 
     def debug(self, *a):
-        pass
+        self.debugs.append(a)
 
     def warning(self, *a):
         self.warnings.append(a)
 
     def error(self, *a):
+        self.errors.append(a)
+
+    def exception(self, *a):
         self.errors.append(a)
 
 

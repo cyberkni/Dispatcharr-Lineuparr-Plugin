@@ -55,6 +55,7 @@ if not LOGGER.handlers:
     LOGGER.addHandler(_handler)
 LOGGER.setLevel(logging.DEBUG)
 LOG_PREFIX = "[Lineuparr]"
+ETA_UNKNOWN = "unknown"  # the ETA text when the lineup could not be sized
 
 
 def result_text(result, default=""):
@@ -567,8 +568,9 @@ class Plugin:
                     lineup_metadata[fname] = {
                         "description": data.get("description", ""),
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.debug(f"{LOG_PREFIX} Skipping lineup file {fname} in the settings dropdown: "
+                             f"{type(exc).__name__}: {exc}")
         # Show the dropdown alphabetically by its visible label
         lineup_options.sort(key=lambda o: o["label"].lower())
         if not lineup_options:
@@ -579,8 +581,9 @@ class Plugin:
         try:
             for acc in M3UAccount.objects.filter(is_active=True).values('id', 'name'):
                 m3u_options.append({"value": acc['name'], "label": acc['name']})
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(f"{LOG_PREFIX} Could not list M3U sources for the settings dropdown: "
+                         f"{type(exc).__name__}: {exc}")
         # Alphabetize discovered sources, keeping "All sources" pinned first
         m3u_options[1:] = sorted(m3u_options[1:], key=lambda o: o["label"].lower())
 
@@ -590,8 +593,9 @@ class Plugin:
             try:
                 for src in EPGSource.objects.all().values('id', 'name').order_by('name'):
                     epg_source_options.append({"value": src['name'], "label": src['name']})
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.debug(f"{LOG_PREFIX} Could not list EPG sources for the settings dropdown: "
+                             f"{type(exc).__name__}: {exc}")
         # Alphabetize (case-insensitive), keeping "All EPG sources" pinned first
         epg_source_options[1:] = sorted(epg_source_options[1:], key=lambda o: o["label"].lower())
         # Readable list of discovered EPG source names for the free-text field's
@@ -607,8 +611,9 @@ class Plugin:
         try:
             for p in ChannelProfile.objects.all().values('id', 'name'):
                 profile_names.append(p['name'])
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(f"{LOG_PREFIX} Could not list channel profiles for the settings help text: "
+                         f"{type(exc).__name__}: {exc}")
         profile_names.sort(key=str.lower)
         profiles_hint = ", ".join(profile_names) if profile_names else "(none discovered)"
 
@@ -898,15 +903,16 @@ class Plugin:
         """Hand the usage total to the reporter; never lets anything escape."""
         try:
             USAGE.report(settings, logger, force=force)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"{LOG_PREFIX} Usage report failed (ignored): {type(exc).__name__}: {exc}")
 
     def run(self, action, params, context):
         logger = context.get("logger", LOGGER)
         try:
             storage.check_context(PluginConfig.STORAGE_LAYOUT, context, LOGGER)
-        except Exception:
-            pass  # a diagnostic warning must never fail the action
+        except Exception as exc:
+            # a diagnostic warning must never fail the action
+            logger.debug(f"{LOG_PREFIX} Storage context check failed (ignored): {type(exc).__name__}: {exc}")
         settings = context.get("settings", {})
         # On Dispatcharr 0.34 the form edits a pick list and a table under new
         # ids; write them back into the text settings every reader parses.
@@ -1515,7 +1521,9 @@ class Plugin:
         else:
             try:
                 lineup_cc, _ = self._parse_lineup_filename(settings.get("lineup_file", ""))
-            except Exception:
+            except Exception as exc:
+                logger.debug(f"{LOG_PREFIX} Could not read the lineup country from "
+                             f"{settings.get('lineup_file')!r}: {type(exc).__name__}: {exc}")
                 lineup_cc = None
         if lineup_cc:
             for k, v in COUNTRY_ALIASES.get(lineup_cc.upper(), {}).items():
@@ -1918,11 +1926,8 @@ class Plugin:
     def _acquire_one_lock(self, lock_file, logger):
         """Take one lock file with the timestamp protocol the previous release uses. True if taken."""
         try:
-            if os.path.exists(lock_file):
-                with open(lock_file, 'r') as f:
-                    lock_data = json.load(f)
-                lock_time = datetime.fromisoformat(lock_data.get('timestamp', ''))
-                elapsed = (datetime.now() - lock_time).total_seconds() / 60
+            elapsed = self._lock_age_minutes(lock_file, logger)
+            if elapsed is not None:
                 if elapsed < PluginConfig.OPERATION_LOCK_TIMEOUT_MINUTES:
                     logger.warning(f"{LOG_PREFIX} Operation locked (started {elapsed:.0f}m ago)")
                     return False
@@ -1935,8 +1940,32 @@ class Plugin:
             os.replace(tmp, lock_file)
             return True
         except Exception as e:
-            logger.error(f"{LOG_PREFIX} Failed to acquire lock: {e}")
+            # Not narrowed: this is the lock's boundary (it answers True/False), and an
+            # unexpected failure here previously lost its traceback.
+            logger.exception(f"{LOG_PREFIX} Failed to acquire lock {lock_file}: {type(e).__name__}: {e}")
             return False
+
+    @staticmethod
+    def _lock_age_minutes(lock_file, logger):
+        """Minutes since an existing lock file was written, or None when there is no lock to honour.
+
+        None means "free to take": the file is absent, OR it is unreadable as a lock (not JSON,
+        no usable ISO timestamp, a naive/aware mix). Treating a corrupt file as stale matters: it
+        used to raise before the stale-lock branch, so one bad lock file refused every later run
+        until someone deleted it by hand. A genuine I/O error (permissions, a failing disk) is
+        NOT swallowed here: it propagates so the caller reports it and fails closed.
+        """
+        try:
+            with open(lock_file, 'r') as f:
+                lock_data = json.load(f)
+            lock_time = datetime.fromisoformat(lock_data.get('timestamp', ''))
+            return (datetime.now() - lock_time).total_seconds() / 60
+        except FileNotFoundError:
+            return None
+        except (ValueError, TypeError, AttributeError) as exc:
+            logger.warning(f"{LOG_PREFIX} Lock file {lock_file} is unreadable "
+                           f"({type(exc).__name__}: {exc}); treating it as stale and overriding")
+            return None
 
     def _release_lock(self, logger):
         """Release the operation lock on every path it is kept at."""
@@ -2334,7 +2363,9 @@ class Plugin:
             if not names:
                 return "(all sources, of which there are none)"
             return f"{', '.join(names)} (all sources)"
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(f"{LOG_PREFIX} Could not list EPG sources for the CSV header: "
+                         f"{type(exc).__name__}: {exc}")
             return str(value) or "(all sources)"
 
     def _generate_csv_header_comments(self, settings, action_name="Unknown",
@@ -2887,20 +2918,39 @@ class Plugin:
             "data": results,
         }
 
+    def _estimate_lineup_run(self, settings, logger, per_channel_seconds, per_category_seconds=0.0):
+        """(channels, categories, eta text) for the "started" message of a long action.
+
+        The estimate is advisory, so a lineup that cannot be read must not stop the action from
+        starting: it yields (0, 0, ETA_UNKNOWN). It must not be silent either. The same
+        _load_lineup runs again inside the action and fails there, so a swallowed error here
+        is the first place the real cause (missing file, path escape, bad JSON, missing
+        'categories') is visible, and it used to be discarded. Only the failures _load_lineup
+        raises for bad input are caught; anything else is a bug and propagates to run().
+        """
+        try:
+            lineup = self._load_lineup(settings, logger)
+            categories = lineup["categories"]
+            channels = sum(len(v) for v in categories.values())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning(f"{LOG_PREFIX} Could not size the lineup for the ETA "
+                           f"({type(exc).__name__}: {exc}); the action will report the same problem")
+            return 0, 0, ETA_UNKNOWN
+        seconds = channels * per_channel_seconds + len(categories) * per_category_seconds
+        return channels, len(categories), ProgressTracker._format_eta_static(seconds)
+
     def _preview_stream_match(self, settings, logger):
         """Dry-run: show stream-to-channel matches with confidence scores.
         Runs as daemon thread to avoid HTTP timeout."""
         # Calculate ETA for the response message
+        total_channels, _, eta_str = self._estimate_lineup_run(
+            settings, logger, PluginConfig.ESTIMATED_SECONDS_PER_STREAM_MATCH)
         try:
-            lineup = self._load_lineup(settings, logger)
-            total_channels = sum(len(v) for v in lineup["categories"].values())
-            stream_count = Stream.objects.count()
-            eta_seconds = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_STREAM_MATCH
-            eta_str = ProgressTracker._format_eta_static(eta_seconds)
-        except Exception:
-            total_channels = 0
+            stream_count = Stream.objects.count() if eta_str != ETA_UNKNOWN else 0
+        except Exception as exc:
+            logger.warning(f"{LOG_PREFIX} Could not count streams for the preview message: "
+                           f"{type(exc).__name__}: {exc}")
             stream_count = 0
-            eta_str = "unknown"
 
         started = self._start_operation(self._do_preview_stream_match, (dict(settings), logger),
                                         self._do_preview_stream_match)
@@ -3164,14 +3214,8 @@ class Plugin:
             return self._do_sync_channels(settings, logger)
 
         # Calculate initial ETA estimate
-        total_channels = 0
-        try:
-            lineup = self._load_lineup(settings, logger)
-            total_channels = sum(len(v) for v in lineup["categories"].values())
-            eta_seconds = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_CHANNEL_SYNC
-            eta_str = ProgressTracker._format_eta_static(eta_seconds)
-        except Exception:
-            eta_str = "unknown"
+        total_channels, _, eta_str = self._estimate_lineup_run(
+            settings, logger, PluginConfig.ESTIMATED_SECONDS_PER_CHANNEL_SYNC)
 
         started = self._start_operation(self._do_sync_channels_bg, (dict(settings), logger),
                                         self._do_sync_channels)
@@ -3323,14 +3367,8 @@ class Plugin:
         if self._runs_nested():
             return self._do_apply_stream_match(settings, logger)
 
-        try:
-            lineup = self._load_lineup(settings, logger)
-            total_channels = sum(len(v) for v in lineup["categories"].values())
-            eta_seconds = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_STREAM_MATCH
-            eta_str = ProgressTracker._format_eta_static(eta_seconds)
-        except Exception:
-            total_channels = 0
-            eta_str = "unknown"
+        total_channels, _, eta_str = self._estimate_lineup_run(
+            settings, logger, PluginConfig.ESTIMATED_SECONDS_PER_STREAM_MATCH)
 
         started = self._start_operation(self._do_apply_stream_match_bg, (dict(settings), logger),
                                         self._do_apply_stream_match)
@@ -3354,14 +3392,8 @@ class Plugin:
         if self._runs_nested():
             return self._do_apply_epg_match(settings, logger)
 
-        try:
-            lineup = self._load_lineup(settings, logger)
-            total_channels = sum(len(v) for v in lineup["categories"].values())
-            eta_seconds = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_EPG_MATCH
-            eta_str = ProgressTracker._format_eta_static(eta_seconds)
-        except Exception:
-            total_channels = 0
-            eta_str = "unknown"
+        total_channels, _, eta_str = self._estimate_lineup_run(
+            settings, logger, PluginConfig.ESTIMATED_SECONDS_PER_EPG_MATCH)
 
         started = self._start_operation(self._do_apply_epg_match_bg, (dict(settings), logger),
                                         self._do_apply_epg_match)
@@ -3385,14 +3417,8 @@ class Plugin:
         if self._runs_nested():
             return self._do_apply_logo_match(settings, logger)
 
-        try:
-            lineup = self._load_lineup(settings, logger)
-            total_channels = sum(len(v) for v in lineup["categories"].values())
-            eta_seconds = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_LOGO_MATCH
-            eta_str = ProgressTracker._format_eta_static(eta_seconds)
-        except Exception:
-            total_channels = 0
-            eta_str = "unknown"
+        total_channels, _, eta_str = self._estimate_lineup_run(
+            settings, logger, PluginConfig.ESTIMATED_SECONDS_PER_LOGO_MATCH)
 
         started = self._start_operation(self._do_apply_logo_match_bg, (dict(settings), logger),
                                         self._do_apply_logo_match)
@@ -3977,8 +4003,9 @@ class Plugin:
         try:
             for src in EPGSource.objects.filter(id__in=ids).values('id', 'name'):
                 names[src['id']] = src['name']
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"{LOG_PREFIX} Could not look up EPG source names for the refresh log: "
+                         f"{type(exc).__name__}: {exc}")
         triggered = 0
         for sid in ids:
             try:
@@ -4065,8 +4092,9 @@ class Plugin:
             try:
                 for src in EPGSource.objects.all().values('id', 'name'):
                     epg_source_names[src['id']] = src['name']
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"{LOG_PREFIX} Could not look up EPG source names for the CSV: "
+                             f"{type(exc).__name__}: {exc}")
 
             # Build EPG name list and name->entries lookup (only entries with program data)
             epg_by_name = {}
@@ -4336,20 +4364,17 @@ class Plugin:
     def _full_sync(self, settings, logger):
         """Run all steps: groups -> channels -> stream matching -> EPG matching -> logo assignment."""
         # Calculate initial ETA estimate for all 5 steps
-        try:
-            lineup = self._load_lineup(settings, logger)
-            total_channels = sum(len(v) for v in lineup["categories"].values())
-            total_categories = len(lineup["categories"])
-            eta_groups = total_categories * 0.02
-            eta_channels = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_CHANNEL_SYNC
-            eta_streams = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_STREAM_MATCH
-            eta_epg = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_EPG_MATCH
-            eta_logos = total_channels * PluginConfig.ESTIMATED_SECONDS_PER_LOGO_MATCH
-            eta_total = eta_groups + eta_channels + eta_streams + eta_epg + eta_logos
-            eta_str = ProgressTracker._format_eta_static(eta_total)
-            eta_msg = f" ETA: ~{eta_str} ({total_categories} groups, {total_channels} channels)."
-        except Exception:
+        total_channels, total_categories, eta_str = self._estimate_lineup_run(
+            settings, logger,
+            PluginConfig.ESTIMATED_SECONDS_PER_CHANNEL_SYNC
+            + PluginConfig.ESTIMATED_SECONDS_PER_STREAM_MATCH
+            + PluginConfig.ESTIMATED_SECONDS_PER_EPG_MATCH
+            + PluginConfig.ESTIMATED_SECONDS_PER_LOGO_MATCH,
+            per_category_seconds=0.02)
+        if eta_str == ETA_UNKNOWN:
             eta_msg = ""
+        else:
+            eta_msg = f" ETA: ~{eta_str} ({total_categories} groups, {total_channels} channels)."
 
         started = self._start_operation(self._do_full_sync, (dict(settings), logger), self._do_full_sync)
         if started is _BUSY:
