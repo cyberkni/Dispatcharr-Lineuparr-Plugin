@@ -699,7 +699,7 @@ class Plugin:
                 # and Validate Settings cannot name the same mode differently.
                 "options": [{"value": value, "label": label}
                             for value, label in self.NUMBERING_LABELS.items()],
-                "help_text": "How each new channel gets its number. The default takes the number recorded in the lineup file, which is the provider's own number, and sets no number at all when the file has none for that channel. The two auto modes ignore the file and fill free slots, either from 1 upwards or starting above your highest existing channel. Use specific number counts up from Starting Channel Number below.",
+                "help_text": "How each new channel gets its number. The default takes the number recorded in the lineup file, which is the provider's own number, and sets no number at all when the file has none for that channel. The two auto modes ignore the file and fill free slots, either from 1 upwards or starting above your highest existing channel. Use specific number counts up from Starting Channel Number below. In those three modes a channel that already has a number keeps it on later syncs, so changing this setting only affects new channels. To number a channel again, delete it and sync.",
             },
             {
                 "id": "starting_channel_number",
@@ -1260,6 +1260,35 @@ class Plugin:
         used.add(n)
         assigner_state['next'] = n + 1
         return n
+
+    def _get_entry_number(self, settings, entry, current_number, assigner_state):
+        """Number a lineup entry's channel should have after this sync.
+
+        current_number is the number its channel already holds, or None when
+        the channel is new or has no number. Outside the lineup mode a channel
+        keeps the number it has and only a channel without one draws from the
+        assigner. The assigner counts every existing number as taken, including
+        the ones this plugin handed out last time, so drawing again for an
+        existing channel would move the whole lineup on every sync.
+        """
+        if current_number is not None and self._resolve_numbering_mode(settings) != "lineup":
+            # The column is a float; 7.0 would show as such in the preview CSV.
+            return int(current_number) if current_number == int(current_number) else current_number
+        return self._get_channel_number(settings, entry, assigner_state)
+
+    def _current_channel_numbers(self, settings, group_ids):
+        """Map (channel name, group id) to the number the channel holds now.
+
+        Empty in the lineup mode, where the file decides and nothing is kept.
+        """
+        if self._resolve_numbering_mode(settings) == "lineup":
+            return {}
+        return {
+            (ch['name'], ch['channel_group_id']): ch['channel_number']
+            for ch in Channel.objects.filter(
+                channel_group_id__in=group_ids
+            ).values('name', 'channel_group_id', 'channel_number')
+        }
 
     @staticmethod
     def _override_pinned_numbers():
@@ -2840,11 +2869,12 @@ class Plugin:
 
             for entry in channels:
                 ch_name = entry["name"]
-                ch_number = self._get_channel_number(settings, entry, assigner)
                 key = (ch_name, group_id) if group_id else None
+                existing = existing_channels.get(key) if key else None
+                ch_number = self._get_entry_number(
+                    settings, entry, existing['channel_number'] if existing else None, assigner)
 
-                if key and key in existing_channels:
-                    existing = existing_channels[key]
+                if existing:
                     if existing['channel_number'] != ch_number:
                         status = f"Update (#{existing['channel_number']} -> #{ch_number})"
                     else:
@@ -3240,6 +3270,11 @@ class Plugin:
         failed = 0
         synced_channel_ids = []
 
+        current_numbers = self._current_channel_numbers(
+            settings,
+            [existing_groups[self._make_group_name(prefix, cat)] for cat in lineup["categories"]],
+        )
+
         total_channels = sum(len(v) for v in lineup["categories"].values())
         progress = ProgressTracker(total_channels, "sync_channels", logger)
 
@@ -3249,7 +3284,12 @@ class Plugin:
 
             for entry in channels:
                 ch_name = entry["name"]
-                ch_number = self._get_channel_number(settings, entry, assigner)
+                key = (ch_name, group_id)
+                ch_number = self._get_entry_number(
+                    settings, entry, current_numbers.get(key), assigner)
+                # A name listed twice in one category is one channel, so the
+                # second entry must see the number the first one was given.
+                current_numbers[key] = ch_number
 
                 try:
                     if dry_run:
