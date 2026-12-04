@@ -3675,6 +3675,43 @@ class Plugin:
             return self._filter_lineup_to_channel(lineup, single_name, logger)
         return lineup
 
+    def _attach_streams(self, channel_id, streams, logger, first_order=0, replace=False):
+        """Attach streams to a channel in order; return how many were attached.
+
+        All or nothing: an error leaves the channel's stream list as it was.
+        The streams were read when the run started, and an M3U refresh can
+        delete one of them before its channel is reached. That one row must not
+        cost the channel the others, so a failed attempt is repeated once with
+        the streams that still exist. Any other failure is raised.
+        """
+        def attach(rows):
+            with transaction.atomic():
+                if replace:
+                    ChannelStream.objects.filter(channel_id=channel_id).delete()
+                for idx, stream in enumerate(rows):
+                    ChannelStream.objects.create(
+                        channel_id=channel_id,
+                        stream_id=stream['id'],
+                        order=first_order + idx
+                    )
+
+        try:
+            attach(streams)
+            return len(streams)
+        except Exception:
+            existing_ids = set(Stream.objects.filter(
+                id__in=[s['id'] for s in streams]
+            ).values_list('id', flat=True))
+            remaining = [s for s in streams if s['id'] in existing_ids]
+            if not remaining or len(remaining) == len(streams):
+                raise
+            logger.warning(
+                f"{LOG_PREFIX} {len(streams) - len(remaining)} matched stream(s) were deleted "
+                f"during the run, attaching the other {len(remaining)}"
+            )
+            attach(remaining)
+            return len(remaining)
+
     def _do_apply_stream_match(self, settings, logger):
         """Core stream matching logic (called from thread)."""
         dry_run = settings.get("dry_run_mode", False)
@@ -3730,6 +3767,9 @@ class Plugin:
             channels_matched = 0
             channels_unmatched = 0
             total_streams_attached = 0
+            # Channels that matched but whose streams could not be written. They
+            # may be empty for that reason alone, so the cleanup must skip them.
+            attach_failed_ids = set()
             csv_rows = []
 
             for category, channels in lineup["categories"].items():
@@ -3797,31 +3837,21 @@ class Plugin:
                                         s for s in sorted_streams
                                         if s['id'] not in existing_ids
                                     ]
-                                    with transaction.atomic():
-                                        for idx, stream in enumerate(new_streams):
-                                            ChannelStream.objects.create(
-                                                channel_id=channel_id,
-                                                stream_id=stream['id'],
-                                                order=next_order + idx
-                                            )
-                                    total_streams_attached += len(new_streams)
-                                    attached_count = len(new_streams)
+                                    attached_count = self._attach_streams(
+                                        channel_id, new_streams, logger, first_order=next_order)
+                                    total_streams_attached += attached_count
                                 except Exception as e:
                                     attached_count = 0
+                                    attach_failed_ids.add(channel_id)
                                     logger.error(f"{LOG_PREFIX} Failed to append streams to '{ch_name}': {e}")
                             else:
                                 try:
-                                    # Atomic: delete old + create new in single transaction
-                                    with transaction.atomic():
-                                        ChannelStream.objects.filter(channel_id=channel_id).delete()
-                                        for idx, stream in enumerate(sorted_streams):
-                                            ChannelStream.objects.create(
-                                                channel_id=channel_id,
-                                                stream_id=stream['id'],
-                                                order=idx
-                                            )
-                                    total_streams_attached += len(sorted_streams)
+                                    attached_count = self._attach_streams(
+                                        channel_id, sorted_streams, logger, replace=True)
+                                    total_streams_attached += attached_count
                                 except Exception as e:
+                                    attached_count = 0
+                                    attach_failed_ids.add(channel_id)
                                     logger.error(f"{LOG_PREFIX} Failed to attach streams to '{ch_name}': {e}")
                         else:
                             if preserve:
@@ -3892,6 +3922,7 @@ class Plugin:
                     ("Channels matched", channels_matched),
                     ("Channels with no match", channels_unmatched),
                     ("Streams attached", total_streams_attached),
+                    ("Channels whose streams could not be attached", len(attach_failed_ids)),
                     ("Cross-country candidates rejected", matcher.country_filter_drops),
                 ]
             )
@@ -3930,6 +3961,8 @@ class Plugin:
                 ).annotate(
                     stream_count=Count('channelstream')
                 ).filter(stream_count=0)
+                if attach_failed_ids:
+                    empty_channels = empty_channels.exclude(id__in=attach_failed_ids)
                 cleanup_count = empty_channels.count()
                 if cleanup_count > 0:
                     empty_channels.delete()
@@ -3948,9 +3981,15 @@ class Plugin:
         )
         if cleanup_count > 0:
             msg += f" Cleaned up {cleanup_count} unmatched channels."
+        if attach_failed_ids:
+            msg += (f" Could not attach streams to {len(attach_failed_ids)} matched channel(s); "
+                    f"they were left as they were, see the log.")
         msg += " CSV exported."
         logger.info(f"{LOG_PREFIX} {msg}")
-        return {"status": "ok", "message": msg}
+        if not attach_failed_ids:
+            return action_result("ok", msg)
+        return action_result(
+            "error" if len(attach_failed_ids) == channels_matched else "warning", msg)
 
     def _refresh_epg_sources(self, source_ids, logger):
         """Trigger a Dispatcharr EPG refresh for the given EPGSource IDs.

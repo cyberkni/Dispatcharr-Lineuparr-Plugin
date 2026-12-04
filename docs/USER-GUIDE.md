@@ -221,6 +221,9 @@ Two things bound it:
 - With **Preserve Existing Streams** enabled the cleanup is skipped entirely, so
   a non-destructive add cannot remove channels another source populated.
 
+A channel that did match, but whose streams could not be saved, is never deleted.
+The run reports how many there were and the container log says why.
+
 To see what would go before committing to it, run **Preview Stream Match** and
 read the unmatched rows in the CSV.
 
