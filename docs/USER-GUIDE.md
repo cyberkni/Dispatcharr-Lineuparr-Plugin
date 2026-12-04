@@ -71,7 +71,7 @@ order, so a setting is listed where you will find it on screen.
 |---------|------|---------|--------------|
 | Channel Group Prefix | string | *(blank)* | Prefix added to the channel group names the plugin creates. Blank derives one from the lineup name; the word `none` suppresses it entirely. |
 | Category Detail | select | `Normal` | How lineup categories become groups: None (one group), Refined (6), Simple (7) or Normal (every category the lineup names). |
-| Channel Numbering | select | `Use the lineup file's own numbers` | Where each new channel's number comes from. The default reads the number recorded in the lineup file and sets no number when the file has none. The two auto modes ignore the file and fill free slots, from 1 upwards or above your highest existing channel. |
+| Channel Numbering | select | `Use the lineup file's own numbers` | Where each new channel's number comes from. The default reads the number recorded in the lineup file and sets no number when the file has none. The two auto modes ignore the file and fill free slots, from 1 upwards or above your highest existing channel. Outside the default mode, a channel that already has a number keeps it on later syncs, so changing this setting only affects new channels. To number a channel again, delete it and sync. |
 | Starting Channel Number (Specific mode only) | string | *(blank)* | The first number for the `Use specific number` mode. Every other mode ignores it. |
 
 ### Stream and EPG Matching
