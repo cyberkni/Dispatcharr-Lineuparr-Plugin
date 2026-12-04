@@ -402,6 +402,30 @@ def country_codes_in_text(text):
     return codes
 
 
+_REGION_LETTER_RE = re.compile(r'\(\s*([ewp])\s*\)')
+
+
+def _name_regions(name):
+    """Return (east, west, pacific) flags for the feed region a name states.
+
+    Reads the ORIGINAL name, because normalize_name strips region words for
+    scoring. A region is a word ("HBO West") or a letter in parentheses
+    ("HBO (W)"). "east" as a substring also catches the adjective "Eastern";
+    "western" is excluded because it is a genre.
+
+    Lineup channels and streams must both go through here. When only the
+    channel side understood the letters, "Disney Channel (W)" rejected a stream
+    of that exact name as regionless, and "Disney Channel" accepted it.
+    """
+    lower = (name or "").lower()
+    letters = set(_REGION_LETTER_RE.findall(lower))
+    return (
+        "east" in lower or "e" in letters,
+        ("west" in lower and "western" not in lower) or "w" in letters,
+        "pacific" in lower or "p" in letters,
+    )
+
+
 # Names between yields in precompute_normalizations. Dispatcharr runs plugins
 # under gevent with early monkey-patching, where time.sleep(0) is gevent.sleep(0)
 # and hands the worker back; on this installation 23,240 EPG names held it for 1.5 s with no yield
@@ -1024,20 +1048,8 @@ class FuzzyMatcher(FuzzyMatcherCore):
                         all_matches = group_kept
 
         # Filter out wrong-region matches (East vs West vs Pacific).
-        # Detect the lineup channel's region from the ORIGINAL un-normalized
-        # name: normalize_name now strips East/West/Eastern (and Pacific via
-        # REGIONAL_PATTERNS) for scoring, so the normalized form no longer
-        # carries the region word. "east" as a substring also catches the
-        # adjective "Eastern"; for west we require the word but exclude the
-        # "western"/"westerns" genre.
-        original_lower = (lineup_name or "").lower()
-        # Detect (e)/(w)/(p) abbreviations in the original name
-        _has_abbrev_east = bool(re.search(r'\(\s*e\s*\)', original_lower))
-        _has_abbrev_west = bool(re.search(r'\(\s*w\s*\)', original_lower))
-        _has_abbrev_pacific = bool(re.search(r'\(\s*p\s*\)', original_lower))
-        query_has_east = "east" in original_lower or _has_abbrev_east
-        query_has_west = ("west" in original_lower and "western" not in original_lower) or _has_abbrev_west
-        query_has_pacific = ("pacific" in original_lower) or _has_abbrev_pacific
+        # _name_regions reads the original names; see there for what counts.
+        query_has_east, query_has_west, query_has_pacific = _name_regions(lineup_name)
 
         if query_has_east or query_has_west or query_has_pacific:
             filtered = {}
@@ -1045,10 +1057,7 @@ class FuzzyMatcher(FuzzyMatcherCore):
                 if stream_name in callsign_anchored:
                     filtered[stream_name] = (score, mtype)
                     continue
-                sn_lower = stream_name.lower()
-                stream_has_east = "east" in sn_lower
-                stream_has_west = "west" in sn_lower and "western" not in sn_lower
-                stream_has_pacific = "pacific" in sn_lower
+                stream_has_east, stream_has_west, stream_has_pacific = _name_regions(stream_name)
                 stream_has_region = stream_has_east or stream_has_west or stream_has_pacific
 
                 if query_has_east:
@@ -1082,9 +1091,7 @@ class FuzzyMatcher(FuzzyMatcherCore):
                 if stream_name in callsign_anchored:
                     filtered[stream_name] = (score, mtype)
                     continue
-                sn_lower = stream_name.lower()
-                stream_has_pacific = "pacific" in sn_lower
-                stream_has_west = "west" in sn_lower and "western" not in sn_lower
+                _, stream_has_west, stream_has_pacific = _name_regions(stream_name)
                 if stream_has_pacific or stream_has_west:
                     continue  # Skip Pacific/West for regionless channels (default East)
                 filtered[stream_name] = (score, mtype)

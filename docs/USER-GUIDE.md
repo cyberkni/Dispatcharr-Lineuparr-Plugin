@@ -510,7 +510,8 @@ Five guards apply across all four:
 - **Token overlap.** A distinctive token has to be shared, which is what stops
   "ABC News" matching "BBC News".
 - **Regional filtering.** East, West and Pacific variants only match streams of
-  the same region.
+  the same region. `(E)`, `(W)` and `(P)` count as those words, in lineup channel
+  names and in stream names.
 - **Callsign anchoring.** A shared high-confidence US broadcast callsign such as
   "WABC" rescues a correct match, and a disagreeing one rejects a false match.
 - **Channel number boost.** A three-or-more-digit channel number appearing in the
