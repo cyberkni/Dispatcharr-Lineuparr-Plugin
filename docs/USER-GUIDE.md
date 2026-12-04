@@ -214,10 +214,12 @@ After stream matching, **Full Sync** and **Apply Stream Match Only** delete any
 channel in a Lineuparr-managed group that ended up with zero streams. This keeps
 the channel list free of lineup entries your source does not carry.
 
-Two things bound it:
+Three things bound it:
 
 - Only channels in groups Lineuparr created are affected. Your other channels
   are never touched.
+- With **Single Channel Match** set, Apply Stream Match Only can delete only the
+  channel it was scoped to.
 - With **Preserve Existing Streams** enabled the cleanup is skipped entirely, so
   a non-destructive add cannot remove channels another source populated.
 
