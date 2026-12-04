@@ -3917,17 +3917,23 @@ class Plugin:
             # from another source the user explicitly asked us not to disturb.
             cleanup_count = 0
             if not dry_run and channels_unmatched > 0 and not preserve:
-                lineup = self._load_lineup(settings, logger)
-                prefix = self._get_group_prefix(settings, lineup)
+                # `lineup` is the lineup this run matched, already narrowed by
+                # Single Channel Match. Do not reload it here: a run scoped to
+                # one channel matched nothing else, so a channel it did not
+                # look at being empty says nothing about the source.
                 lineuparr_group_names = [
                     self._make_group_name(prefix, cat) for cat in lineup["categories"]
                 ]
                 lineuparr_groups = ChannelGroup.objects.filter(name__in=lineuparr_group_names).values_list('id', flat=True)
                 # Find channels in Lineuparr groups with zero streams
                 from django.db.models import Count
-                empty_channels = Channel.objects.filter(
-                    channel_group_id__in=lineuparr_groups
-                ).annotate(
+                candidates = Channel.objects.filter(channel_group_id__in=lineuparr_groups)
+                if (settings.get("single_channel_name") or "").strip():
+                    candidates = candidates.filter(name__in={
+                        entry["name"]
+                        for entries in lineup["categories"].values() for entry in entries
+                    })
+                empty_channels = candidates.annotate(
                     stream_count=Count('channelstream')
                 ).filter(stream_count=0)
                 cleanup_count = empty_channels.count()
