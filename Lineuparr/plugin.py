@@ -3264,11 +3264,13 @@ class Plugin:
                             created += 1
                     else:
                         defaults = {"channel_number": ch_number} if ch_number is not None else {}
-                        ch, was_created = Channel.objects.get_or_create(
-                            name=ch_name,
-                            channel_group_id=group_id,
-                            defaults=defaults
-                        )
+                        with transaction.atomic():
+                            self._lock_group_for_channel_create(group_id)
+                            ch, was_created = Channel.objects.get_or_create(
+                                name=ch_name,
+                                channel_group_id=group_id,
+                                defaults=defaults
+                            )
                         synced_channel_ids.append(ch.id)
                         if was_created:
                             created += 1
@@ -3315,6 +3317,32 @@ class Plugin:
         else:
             status = "warning"
         return action_result(status, msg)
+
+    # First key of the advisory lock below, so it cannot meet another app's
+    # two-key locks on the same group id. The bytes spell "LNUP".
+    CHANNEL_CREATE_LOCK_KEY = 0x4C4E5550
+
+    @classmethod
+    def _lock_group_for_channel_create(cls, group_id):
+        """Make another sync of this group wait here until this transaction commits.
+
+        Dispatcharr 0.34 runs plugin actions in a pool of worker processes, so two
+        syncs can run at once (two clicks, or Sync Channels during a Full Sync), and
+        the busy guard in each process cannot see the other. Nothing in the database
+        stops two channels with the same name in the same group, so both runs used
+        to miss in get_or_create and both created the channel. With this lock the
+        second run's lookup runs after the first one's commit and finds the row.
+
+        Call it inside transaction.atomic(); PostgreSQL releases the lock at commit.
+        Other databases (Dispatcharr can run on SQLite) have no advisory locks, and
+        there it does nothing.
+        """
+        from django.db import connection
+        if connection.vendor != "postgresql":
+            return
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
+                           [cls.CHANNEL_CREATE_LOCK_KEY, int(group_id)])
 
     def _apply_stream_match(self, settings, logger):
         """Attach matched streams to channels with quality ordering.

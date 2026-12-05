@@ -429,6 +429,17 @@ refreshed in Dispatcharr, or stream names carrying another country's prefix.
 - Run **Preview Stream Match** to see the scores.
 - If the stream names differ a lot from the lineup names, aliases are the fix.
 
+### Sync Channels reports failed channels
+
+If the log says `get() returned more than one Channel`, a group holds two channels
+with the same name, and the sync cannot tell which one is its own. Earlier versions
+could create a second copy of every channel when two syncs ran at once, for example
+Sync Channels pressed twice, or pressed while a Full Sync was running. Both runs
+reported success. Delete the extra copies in Dispatcharr's channel list; each one
+has the same name and number as the channel it copies. On PostgreSQL, the database
+a standard Dispatcharr install uses, a second sync now waits for the first and
+creates nothing twice.
+
 ### EPG not assigned
 
 - Confirm EPG sources are configured in Dispatcharr.
