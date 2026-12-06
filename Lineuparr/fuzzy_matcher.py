@@ -408,6 +408,10 @@ def country_codes_in_text(text):
 # (measured 2026-10-17). Elsewhere time.sleep(0) does nothing.
 PRECOMPUTE_YIELD_EVERY = 500
 
+# Shortest normalized name that may match on similarity. A shorter one, such
+# as "5" (Channel 5) or "W", is still matched, by equality only.
+_MIN_SIMILARITY_LEN = 2
+
 
 class FuzzyMatcher(FuzzyMatcherCore):
     """Handles fuzzy matching for Lineuparr with alias support and channel number boosting."""
@@ -437,6 +441,16 @@ class FuzzyMatcher(FuzzyMatcherCore):
         Pre-normalize a list of names and cache the results.
         Dramatically improves performance by avoiding redundant normalization
         when matching many lineup channels against the same stream list.
+
+        A name that normalizes to one character is kept: "5" (Channel 5), "W",
+        "One" (-> "1") and "7TV" (-> "7") are real channels, and dropping their
+        streams meant those channels could never match anything. One character
+        is too little to match on similarity, so such a name gets no processed
+        form (the fuzzy stage skips it), and the substring stage cannot accept
+        it either, because it requires a length ratio of at least 0.75. A
+        one-character name therefore matches by equality only.
+        _get_cached_norm and _get_cached_processed apply the same rule to names
+        that were not precomputed, so the result does not depend on the cache.
         """
         self._norm_cache.clear()
         self._norm_nospace_cache.clear()
@@ -449,11 +463,14 @@ class FuzzyMatcher(FuzzyMatcherCore):
             if self._is_group_header(name):
                 continue
             norm = self.normalize_name(name, user_ignored_tags)
-            if norm and len(norm) >= 2:
+            if norm:
                 norm_lower = norm.lower()
                 self._norm_cache[name] = norm_lower
                 self._norm_nospace_cache[name] = re.sub(r'[\s&\-]+', '', norm_lower)
-                self._processed_cache[name] = self.process_string_for_matching(norm)
+                self._processed_cache[name] = (
+                    self.process_string_for_matching(norm)
+                    if len(norm) >= _MIN_SIMILARITY_LEN else None
+                )
 
         self.logger.info(f"Pre-normalized {len(self._norm_cache)} stream names (from {len(names)} total)")
 
@@ -462,7 +479,7 @@ class FuzzyMatcher(FuzzyMatcherCore):
         if name in self._norm_cache:
             return self._norm_cache[name], self._norm_nospace_cache[name]
         norm = self.normalize_name(name, user_ignored_tags)
-        if not norm or len(norm) < 2:
+        if not norm:
             return None, None
         norm_lower = norm.lower()
         return norm_lower, re.sub(r'[\s&\-]+', '', norm_lower)
@@ -472,7 +489,7 @@ class FuzzyMatcher(FuzzyMatcherCore):
         if name in self._processed_cache:
             return self._processed_cache[name]
         norm = self.normalize_name(name, user_ignored_tags)
-        if not norm or len(norm) < 2:
+        if not norm or len(norm) < _MIN_SIMILARITY_LEN:
             return None
         return self.process_string_for_matching(norm)
 
@@ -881,8 +898,17 @@ class FuzzyMatcher(FuzzyMatcherCore):
             query_is_shift = bool(_PLUS_SHIFT_RE.search(lineup_name or ""))
 
             for candidate in candidate_names:
-                if candidate in all_matches:
-                    continue  # Already matched via alias
+                # A candidate the alias stage already took at 100 cannot score
+                # higher. One it took on similarity still runs the exact stage
+                # below, and keeps the higher score: a stream carrying the
+                # channel's own name must score 100, or a different channel's
+                # stream that resembles an alias more closely ranks above it
+                # ("MSG Sportsnet 2" at 93 over "MSG Sportsnet" at 86). Only
+                # the exact stage may raise it; the looser stages leave the
+                # alias score as it was.
+                alias_hit = all_matches.get(candidate)
+                if alias_hit is not None and alias_hit[0] >= 100:
+                    continue
                 if self._is_group_header(candidate):
                     continue  # Skip M3U group/section separators
 
@@ -913,6 +939,9 @@ class FuzzyMatcher(FuzzyMatcherCore):
                         score = int(ratio * 100)
                         mtype = "exact"
 
+                if alias_hit is not None and not mtype:
+                    continue
+
                 # Substring
                 if not mtype:
                     if normalized_query_lower in candidate_lower or candidate_lower in normalized_query_lower:
@@ -941,7 +970,9 @@ class FuzzyMatcher(FuzzyMatcherCore):
                 if mtype and score > 0:
                     # Apply channel number boost
                     boost = self._channel_number_boost(candidate, channel_number)
-                    all_matches[candidate] = (min(score + boost, 100), mtype)
+                    boosted = min(score + boost, 100)
+                    if alias_hit is None or boosted > alias_hit[0]:
+                        all_matches[candidate] = (boosted, mtype)
 
         # Callsign anchor: a shared high-confidence callsign rescues an
         # otherwise-unmatched stream (floored at 95) and a disagreeing one

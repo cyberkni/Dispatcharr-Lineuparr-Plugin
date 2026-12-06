@@ -119,6 +119,11 @@ match, so a higher number is stricter.
 The score each run used is recorded in the preamble at the top of its CSV
 export, so two exports that disagree can be compared.
 
+A stream named like the channel, apart from its country prefix and quality tags,
+ranks ahead of streams that only resemble one of the channel's aliases. A name that comes down to a single character, such
+as `5`, `W` or `7TV` (the `TV` is ignored), matches only a stream that comes down
+to the same character, never one that merely starts with it, such as `5USA`.
+
 ### Noisy or multi-country sources
 
 Lineuparr attaches every stream at or above the threshold to a channel, so the
