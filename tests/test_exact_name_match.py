@@ -141,6 +141,39 @@ class TestExactNameOutranksAliasSimilarity:
         assert first[0] == second[0] == ("US: MSG Sportsnet", 100, "exact")
 
 
+class TestOwnNameWinsATieAt100:
+    """An alias stream that also scores 100 must not rank above the channel's own.
+
+    Before the last sort keys, a full tie fell to insertion order: alias
+    matches went in first, so the alias stream won, and where the alias stage
+    took both streams the order of the stream list decided.
+    """
+
+    @pytest.mark.parametrize("reverse", [False, True], ids=["alias-first", "own-first"])
+    @pytest.mark.parametrize("channel, alias, streams, own", [
+        # The alias holds every word of the channel's name, so the word
+        # overlap ties and the exact stage scores the own stream 100.
+        ("Galavision", "Galavision Latino",
+         ["US: Galavision Latino", "US: Galavision"], "US: Galavision"),
+        # The alias stage takes both streams at 100.
+        ("MSG", "MSG Network", ["US: MSG Network", "US: MSG"], "US: MSG"),
+    ])
+    def test_own_stream_ranks_first_in_either_order(self, channel, alias, streams, own, reverse):
+        order = streams[::-1] if reverse else streams
+        results = _match(channel, order, {channel: [alias]}, country="US")
+        assert [r[1] for r in results] == [100, 100]
+        assert results[0][0] == own
+
+    def test_remaining_tie_does_not_depend_on_stream_order(self):
+        # Neither stream is the channel's own name: equal on every key, they
+        # must come out in the same order whatever order they went in.
+        alias_map = {"MSG": ["MSG Network", "MSG Net"]}
+        streams = ["US: MSG Network", "US: MSG Net"]
+        first = _match("MSG", streams, alias_map, country="US")
+        second = _match("MSG", streams[::-1], alias_map, country="US")
+        assert first == second
+
+
 # Channels that still miss for reasons outside this fix, each with the cause.
 # A region letter tag in the name ("Disney Channel (W)") is read on the lineup
 # side only by the region filter. The rest come from normalize_name in the

@@ -1154,9 +1154,29 @@ class FuzzyMatcher(FuzzyMatcherCore):
                 return 1 if sc == _sort_lc else 0
             return 0
 
+        # Last keys, for candidates still tied: a stream carrying the channel's
+        # own name (equal once normalized, as the exact stage compares them)
+        # ranks above one matched through an alias, and any tie left after that
+        # goes to the alphabetically first name. Without them a tie fell to
+        # insertion order: alias matches are inserted first, so an alias stream
+        # containing every word of the channel's name ("Galavision Latino" for
+        # "Galavision") ranked above the channel's own stream, and where both
+        # came from the alias stage the order of the stream list decided.
+        own_nospace = (
+            re.sub(r'[\s&\-]+', '', normalized_query.lower()) if normalized_query else None
+        )
+
+        def _own_name_key(candidate_name):
+            if own_nospace is None:
+                return 0
+            return 1 if self._get_cached_norm(candidate_name, user_ignored_tags)[1] == own_nospace else 0
+
         results = [(name, score, mtype) for name, (score, mtype) in all_matches.items()]
+        # Sort is stable, also with reverse=True: name order survives the main
+        # sort among candidates equal on every key.
+        results.sort(key=lambda x: x[0])
         results.sort(
-            key=lambda x: (x[1], _country_key(x[0]), _orig_overlap(x[0])),
+            key=lambda x: (x[1], _country_key(x[0]), _orig_overlap(x[0]), _own_name_key(x[0])),
             reverse=True,
         )
         return results
