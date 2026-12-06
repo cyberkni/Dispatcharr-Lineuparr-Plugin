@@ -16,7 +16,7 @@ import threading
 from datetime import datetime, timedelta
 from glob import glob
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from .fuzzy_matcher import (FuzzyMatcher, has_upgrade_quality, detect_category_country,
                             detect_name_country_prefix, country_codes_in_text)
@@ -3681,8 +3681,11 @@ class Plugin:
         All or nothing: an error leaves the channel's stream list as it was.
         The streams were read when the run started, and an M3U refresh can
         delete one of them before its channel is reached. That one row must not
-        cost the channel the others, so a failed attempt is repeated once with
-        the streams that still exist. Any other failure is raised.
+        cost the channel the others, so an attempt that fails on integrity (the
+        foreign key to the deleted stream) is repeated once with the streams
+        that still exist. Any other failure is raised as it is, even when a
+        stream has also gone, so an unrelated error is never retried or
+        reported as a deleted stream.
         """
         def attach(rows):
             with transaction.atomic():
@@ -3698,7 +3701,7 @@ class Plugin:
         try:
             attach(streams)
             return len(streams)
-        except Exception:
+        except IntegrityError as error:
             existing_ids = set(Stream.objects.filter(
                 id__in=[s['id'] for s in streams]
             ).values_list('id', flat=True))
@@ -3707,7 +3710,7 @@ class Plugin:
                 raise
             logger.warning(
                 f"{LOG_PREFIX} {len(streams) - len(remaining)} matched stream(s) were deleted "
-                f"during the run, attaching the other {len(remaining)}"
+                f"during the run, attaching the other {len(remaining)} ({error})"
             )
             attach(remaining)
             return len(remaining)

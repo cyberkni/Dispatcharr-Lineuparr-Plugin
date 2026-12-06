@@ -47,7 +47,7 @@ class _Database:
         if self.broken:
             raise RuntimeError("database gone")
         if stream_id not in self.streams:
-            raise RuntimeError("violates foreign key constraint")
+            raise plugin_module.IntegrityError("violates foreign key constraint")
         self.links.append((channel_id, stream_id, order))
 
     def detach(self, channel_id):
@@ -167,6 +167,28 @@ def test_a_failure_that_is_not_a_missing_stream_is_not_retried(db, apply):
     assert summary["Streams attached"] == 0
     assert result["status"] == "error"
     assert "Could not attach streams to 2 matched channel(s)" in result["error"]
+
+
+def test_an_unrelated_failure_is_not_retried_when_a_stream_is_also_gone(db, apply, caplog):
+    # The database fails for another reason while a stream has also been
+    # deleted: the missing stream did not cause the failure, so it must not
+    # trigger the retry or be logged as the cause.
+    db.streams.remove(50)
+    db.broken = True
+    with caplog.at_level(logging.WARNING):
+        result, _, summary = apply()
+    assert db.creates == 2, "one attempt for CNN and one for ESPN, no retry"
+    assert "were deleted during the run" not in caplog.text
+    assert set(db.channels) == {CNN, ESPN}
+    assert summary["Channels whose streams could not be attached"] == 2
+    assert result["status"] == "error"
+
+
+def test_the_retry_logs_the_original_error(db, apply, caplog):
+    db.streams.remove(50)
+    with caplog.at_level(logging.WARNING):
+        apply()
+    assert "attaching the other 2 (violates foreign key constraint)" in caplog.text
 
 
 def test_a_clean_run_is_unchanged(db, apply):
