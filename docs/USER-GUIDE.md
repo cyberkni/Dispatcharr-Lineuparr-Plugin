@@ -212,15 +212,18 @@ lineup regardless of that setting.
 
 After stream matching, **Full Sync** and **Apply Stream Match Only** delete the
 lineup's channels that ended up with zero streams. This keeps the channel list
-free of lineup entries your source does not carry. A channel is deleted only
-when its name and group are the ones Sync gives a lineup entry, so an empty
-channel you added yourself is kept, even in a group Lineuparr uses or, with the
-prefix set to `none`, in a group such as `News` that you already had. The
-container log names the empty channels it kept.
+free of lineup entries your source does not carry. Lineuparr does not record
+which channels it created, so it recognises the lineup's channels by name and
+group, the way Sync names and places them. An empty channel you added yourself
+is kept, even in a group Lineuparr uses or, with the prefix set to `none`, in a
+group such as `News` that you already had, unless it has exactly the name of a
+lineup entry and is in that entry's group. Sync treats such a channel as the
+lineup's own, and the cleanup deletes it when it has no streams. The container
+log names the empty channels it kept.
 
 Two things bound it:
 
-- Only channels in groups Lineuparr created are affected. Your other channels
+- Only channels with a lineup entry's name, in that entry's group, are affected. Your other channels
   are never touched.
 - With **Preserve Existing Streams** enabled the cleanup is skipped entirely, so
   a non-destructive add cannot remove channels another source populated.
