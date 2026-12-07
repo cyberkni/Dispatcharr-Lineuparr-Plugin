@@ -4,6 +4,7 @@ Mirror real-world provider channel lineups by creating groups, channels,
 and fuzzy-matching IPTV streams to them.
 """
 
+import contextlib
 import copy
 import logging
 import json
@@ -1899,53 +1900,233 @@ class Plugin:
 
         return sorted(streams, key=get_quality_score)
 
+    # How often a held operation lock gets a fresh timestamp. Well inside
+    # OPERATION_LOCK_TIMEOUT_MINUTES, so a running operation never looks stale.
+    OPERATION_LOCK_HEARTBEAT_SECONDS = 60
+
+    # The holder's token and heartbeat, kept per thread. An operation takes and
+    # releases the lock on one thread (Full Sync's steps included), and a second
+    # operation on another worker thread must not release with this one's token.
+    _LOCK_STATE = threading.local()
+
     def _acquire_lock(self, logger):
         """Acquire the operation lock on every path it is kept at. True only if all were taken.
 
         The paths come from storage.operation_lock_files: the old /data path first, while the
         rollout keeps it, then the data-directory path. A refusal on any of them stops the
         operation, and a path already taken is released again.
+
+        Each file taken carries a token unique to this acquisition. A heartbeat keeps its
+        timestamp fresh while the operation runs, so a run longer than the stale timeout
+        (a large lineup on the High rate limit) is not taken over by the next one, and
+        _release_lock removes only files that still carry this token.
         """
+        token = os.urandom(16).hex()
         taken = []
         for lock_file in storage.operation_lock_files(PluginConfig):
-            if not self._acquire_one_lock(lock_file, logger):
+            if not self._acquire_one_lock(lock_file, token, logger):
                 for path in taken:
-                    self._remove_lock_file(path, logger)
+                    self._remove_lock_file(path, token, logger)
                 return False
             taken.append(lock_file)
+        self._LOCK_STATE.token = token
+        self._LOCK_STATE.heartbeat = self._start_lock_heartbeat(taken, token, logger)
         return True
 
-    def _acquire_one_lock(self, lock_file, logger):
+    @staticmethod
+    @contextlib.contextmanager
+    def _lock_guard(lock_file):
+        """Serialize every change to lock_file across workers: take, renew, release.
+
+        Each of those reads the file and then acts on what it read. Under this guard no
+        other worker can change the file in between, so a release cannot delete a lock
+        another worker has just taken over, and a takeover cannot overwrite a lock its
+        holder has just renewed. It is a flock held for microseconds, retried with a
+        sleep that yields the gevent hub, and the kernel drops it if the process dies.
+
+        The guard file is never deleted, so it must stay usable by every process that
+        runs the plugin. Dispatcharr's workers run as one user, but an action started
+        through docker exec runs as root. The file is created readable by everyone,
+        and a process that cannot open it for writing opens it read-only: flock needs
+        no write access.
+        """
+        fcntl = storage._ps.fcntl
+        if fcntl is None:
+            yield
+            return
+        path = lock_file + ".guard"
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except PermissionError:
+            fd = os.open(path, os.O_RDONLY)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.01)
+            yield
+        finally:
+            os.close(fd)
+
+    def _acquire_one_lock(self, lock_file, token, logger):
         """Take one lock file with the timestamp protocol the previous release uses. True if taken."""
         try:
-            if os.path.exists(lock_file):
-                with open(lock_file, 'r') as f:
-                    lock_data = json.load(f)
-                lock_time = datetime.fromisoformat(lock_data.get('timestamp', ''))
-                elapsed = (datetime.now() - lock_time).total_seconds() / 60
-                if elapsed < PluginConfig.OPERATION_LOCK_TIMEOUT_MINUTES:
-                    logger.warning(f"{LOG_PREFIX} Operation locked (started {elapsed:.0f}m ago)")
-                    return False
-                logger.warning(f"{LOG_PREFIX} Stale lock detected ({elapsed:.0f}m old), overriding")
-
             os.makedirs(os.path.dirname(lock_file), exist_ok=True)
-            tmp = lock_file + ".tmp"
-            with open(tmp, 'w') as f:
-                json.dump({"timestamp": datetime.now().isoformat(), "action": "lineuparr"}, f)
-            os.replace(tmp, lock_file)
-            return True
+            with self._lock_guard(lock_file):
+                seen = self._read_lock_file(lock_file)
+                if seen is not None:
+                    _raw, elapsed, _owner = seen
+                    if elapsed < PluginConfig.OPERATION_LOCK_TIMEOUT_MINUTES:
+                        logger.warning(f"{LOG_PREFIX} Operation locked (started {elapsed:.0f}m ago)")
+                        return False
+                    logger.warning(f"{LOG_PREFIX} Stale lock detected ({elapsed:.0f}m old), overriding")
+                    self._write_lock_file(lock_file, token)
+                    return True
+                # O_EXCL as well: a worker on the previous release takes the lock without
+                # the guard, and of the two only one may create a free lock.
+                return self._create_lock_file(lock_file, token)
         except Exception as e:
             logger.error(f"{LOG_PREFIX} Failed to acquire lock: {e}")
             return False
 
-    def _release_lock(self, logger):
-        """Release the operation lock on every path it is kept at."""
-        for lock_file in storage.operation_lock_files(PluginConfig):
-            self._remove_lock_file(lock_file, logger)
+    @staticmethod
+    def _lock_body(token):
+        return json.dumps({"timestamp": datetime.now().isoformat(),
+                           "action": "lineuparr", "owner": token})
 
-    def _remove_lock_file(self, lock_file, logger):
+    @classmethod
+    def _create_lock_file(cls, lock_file, token):
+        """Create lock_file for token if it does not exist. False if it already does."""
         try:
-            if os.path.exists(lock_file):
+            fd = os.open(lock_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w") as f:
+            f.write(cls._lock_body(token))
+        return True
+
+    @classmethod
+    def _write_lock_file(cls, lock_file, token):
+        """Replace lock_file with a fresh one for token, in one rename."""
+        tmp = f"{lock_file}.{token}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(cls._lock_body(token))
+        os.replace(tmp, lock_file)
+
+    @staticmethod
+    def _read_lock_file(lock_file):
+        """Return (raw text, age in minutes, owner token) of a lock file, or None if it is gone.
+
+        The age comes from the timestamp inside. A file that cannot be parsed (damaged, or
+        empty because a previous-release worker is mid-write) is aged by its modification
+        time instead, so it is neither honoured forever nor taken at once.
+        """
+        try:
+            with open(lock_file, "r") as f:
+                raw = f.read()
+            mtime = os.path.getmtime(lock_file)
+        except FileNotFoundError:
+            return None
+        try:
+            data = json.loads(raw)
+            lock_time = datetime.fromisoformat(data["timestamp"])
+            owner = data.get("owner")
+        except (ValueError, TypeError, KeyError, AttributeError):
+            lock_time = datetime.fromtimestamp(mtime)
+            owner = None
+        return raw, (datetime.now() - lock_time).total_seconds() / 60, owner
+
+    def _start_lock_heartbeat(self, paths, token, logger):
+        """Refresh the timestamp of each held lock file until the returned event is set.
+
+        A beat that finds a lock gone, or carrying another operation's token, means
+        another worker has taken it over: this run's timestamp looked stale to it,
+        because the clock stepped forward or the beats stopped for the length of the
+        timeout. Nothing in Dispatcharr's tables can fence out the old holder, so the
+        heartbeat stops this run at its next channel instead of leaving it to change
+        channels alongside the new owner. Refreshes that keep failing are treated the
+        same once the lock could have gone stale, and so is a beat that raises, since
+        a dead heartbeat would let the lock go stale unnoticed.
+        """
+        stop = threading.Event()
+        # Measured on the monotonic clock: a step of the wall clock must not end the run.
+        give_up_after = (PluginConfig.OPERATION_LOCK_TIMEOUT_MINUTES * 60
+                         - self.OPERATION_LOCK_HEARTBEAT_SECONDS)
+
+        def give_up(reason):
+            # _release_lock sets stop before it removes the files, so a lock this run
+            # has just released is never mistaken for one it lost.
+            if stop.is_set():
+                return
+            logger.error(f"{LOG_PREFIX} {reason}; stopping this operation at its next step")
+            self._stop_event.set()
+            stop.set()
+
+        def beat():
+            refreshed_at = time.monotonic()
+            try:
+                while not stop.wait(self.OPERATION_LOCK_HEARTBEAT_SECONDS):
+                    results = [self._refresh_lock_file(path, token, logger) for path in paths]
+                    if False in results:
+                        give_up("Another operation has taken over the operation lock")
+                        return
+                    if all(results):
+                        refreshed_at = time.monotonic()
+                    elif time.monotonic() - refreshed_at >= give_up_after:
+                        give_up("The operation lock could not be refreshed for "
+                                f"{time.monotonic() - refreshed_at:.0f}s and may have been taken over")
+                        return
+            except Exception as e:
+                give_up(f"The operation lock heartbeat failed: {e}")
+
+        threading.Thread(target=beat, name="lineuparr-lock-heartbeat", daemon=True).start()
+        return stop
+
+    def _refresh_lock_file(self, lock_file, token, logger):
+        """Rewrite lock_file with the current time if it still carries token.
+
+        True if it was refreshed, False if the lock is gone or carries another
+        token, None if it could not be read or written.
+        """
+        try:
+            with self._lock_guard(lock_file):
+                seen = self._read_lock_file(lock_file)
+                if seen is None or seen[2] != token:
+                    return False
+                self._write_lock_file(lock_file, token)
+                return True
+        except OSError as e:
+            logger.error(f"{LOG_PREFIX} Failed to refresh lock: {e}")
+            return None
+
+    def _release_lock(self, logger):
+        """Release the operation lock on every path it is kept at, if this thread still holds it."""
+        token = getattr(self._LOCK_STATE, "token", None)
+        heartbeat = getattr(self._LOCK_STATE, "heartbeat", None)
+        self._LOCK_STATE.token = None
+        self._LOCK_STATE.heartbeat = None
+        if heartbeat is not None:
+            heartbeat.set()
+        if token is None:
+            return
+        for lock_file in storage.operation_lock_files(PluginConfig):
+            self._remove_lock_file(lock_file, token, logger)
+
+    def _remove_lock_file(self, lock_file, token, logger):
+        """Delete lock_file only if it still carries token; another operation's lock stays."""
+        try:
+            with self._lock_guard(lock_file):
+                seen = self._read_lock_file(lock_file)
+                if seen is None:
+                    return
+                if seen[2] != token:
+                    logger.warning(
+                        f"{LOG_PREFIX} Operation lock {lock_file} is held by another operation; "
+                        f"leaving it in place")
+                    return
                 os.remove(lock_file)
         except Exception as e:
             logger.error(f"{LOG_PREFIX} Failed to release lock: {e}")
