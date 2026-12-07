@@ -29,6 +29,10 @@ for mod in _django_mods:
 import django.db
 django.db.transaction = MagicMock()
 django.db.transaction.atomic = MagicMock(return_value=MagicMock(__enter__=MagicMock(), __exit__=MagicMock()))
+# A real exception class, so an except clause in the plugin can name it. Set
+# on the sys.modules entry, which `from django.db import ...` reads; the
+# `django.db` attribute above is a different mock.
+sys.modules["django.db"].IntegrityError = type("IntegrityError", (Exception,), {})
 
 # ---- gevent hub-hold guard (same as Sentinelarr's and Stream-Mapparr's) ------
 # uWSGI runs this plugin under `gevent = 400` with early monkey-patching, so a
