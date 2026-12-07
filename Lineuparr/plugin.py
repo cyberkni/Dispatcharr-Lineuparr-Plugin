@@ -10,6 +10,7 @@ import json
 import csv
 import os
 import re
+import tempfile
 import time
 import fnmatch
 import threading
@@ -300,6 +301,76 @@ def _in_inline_operation():
     return bool(getattr(_OP_STATE, "inline", False))
 
 
+# Dispatcharr calls stop() with these reasons when the user turns the plugin off.
+# A reload also calls stop(), but only to swap the code, and other workers catch
+# up on a reload later, so a reload must not cancel work running elsewhere.
+_STOP_REQUEST_REASONS = ("disable", "delete")
+
+
+def _stop_request_file():
+    """Where a stop request is left for every process: beside the operation lock."""
+    return PluginConfig.OPERATION_LOCK_FILE + ".stop"
+
+
+class _StopSignal:
+    """The running operation's stop flag, seen by every process that runs the plugin.
+
+    Dispatcharr 0.34 calls stop() in its web process but runs actions inside a
+    Celery worker, so a flag held in memory never reached the loop it was meant to
+    stop. request() leaves the time of the request in a file every process can
+    read, and is_set() is true for an operation that started no later than that
+    time. A later operation is not affected, so the file is never removed and two
+    processes never race to clear it. The time is written into the file rather
+    than read from its modification time, because the kernel stamps files from a
+    coarser clock and could date a request before an operation it followed.
+    """
+
+    def __init__(self, request_file=_stop_request_file):
+        self._local = threading.Event()
+        self._request_file = request_file
+        self._since_ns = time.time_ns()
+
+    def set(self):
+        self._local.set()
+
+    def clear(self):
+        """Called as an operation starts: earlier requests no longer apply."""
+        self._local.clear()
+        self._since_ns = time.time_ns()
+
+    def is_set(self):
+        if self._local.is_set():
+            return True
+        requested = self._requested_at()
+        # A request in the same clock reading as the start still counts.
+        return requested is not None and requested >= self._since_ns
+
+    def request(self):
+        """Ask every process to stop the operation it is running now. Raises OSError."""
+        path = self._request_file()
+        fd, tmp = tempfile.mkstemp(prefix=".stop.", dir=os.path.dirname(path) or ".")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(str(time.time_ns()))
+            # mkstemp makes the file readable by its owner only; workers running
+            # as another user must be able to read the request.
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _requested_at(self):
+        try:
+            with open(self._request_file(), encoding="ascii") as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            return None
+
+
 def _forward_task_progress(action_id, percent, message):
     """Pass progress to Dispatcharr 0.34's task reporter, which fills the plugin
     page's Tasks list. Only the top-level action forwards, so a sub-step's own
@@ -468,7 +539,7 @@ class Plugin:
         self._thread = None
         self._thread_lock = threading.Lock()
         self._inline_running = False
-        self._stop_event = threading.Event()
+        self._stop_event = _StopSignal()
         self._lineup_cache = None
         self._lineup_cache_file = None
         # Set True while a multi-step operation (Full Sync) runs so its
@@ -980,6 +1051,11 @@ class Plugin:
     def stop(self, context):
         logger = context.get("logger", LOGGER)
         self._stop_event.set()
+        if context.get("reason") in _STOP_REQUEST_REASONS:
+            try:
+                self._stop_event.request()
+            except OSError as e:
+                logger.warning(f"{LOG_PREFIX} Could not ask a running operation in another process to stop: {e}")
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5)
         logger.info(f"{LOG_PREFIX} Plugin stopped.")

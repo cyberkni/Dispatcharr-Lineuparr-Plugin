@@ -206,6 +206,13 @@ The button colour says what the action can do to your data.
 Apply EPG Match and Assign Logos to one channel. Full Sync always runs the whole
 lineup regardless of that setting.
 
+**Stopping a run.** Disabling or deleting the plugin on Dispatcharr's Plugins
+page stops a Preview Stream Match, Apply Stream Match Only, Apply EPG Match,
+Assign Logos or Full Sync that is under way, at the next channel or step.
+Channels already done keep their changes, but a stopped stream match skips the
+unmatched channel cleanup below, so it deletes no channels. A run started after
+the plugin is enabled again is not affected, and reloading plugins stops nothing.
+
 ---
 
 ## Unmatched channel cleanup
