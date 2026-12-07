@@ -697,9 +697,11 @@ def render_html(model):
     )
 
 
-# A cell beginning with any of these is evaluated as a formula by Excel,
-# LibreOffice and Google Sheets when the file is opened.
-_FORMULA_LEADS = ("=", "+", "-", "@")
+# A cell beginning with any of these can be read as a formula by Excel,
+# LibreOffice or Google Sheets, depending on the application and its import
+# settings. A leading tab, carriage return or newline is treated the same way,
+# so no whitespace can sit in front of a formula.
+_FORMULA_LEADS = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def _csv_safe(value):

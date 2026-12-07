@@ -605,6 +605,13 @@ lines are explanation, not data. The table starts at the first line without a
 them before you open the file.** In LibreOffice Calc and Excel the import dialog
 calls this "comment" or "skip lines".
 
+Stream names come from your M3U provider. A cell that starts with `=`, `+`, `-`,
+`@`, a tab or a line break is written with an apostrophe in front, as in
+`'=HYPERLINK(...)`, so a spreadsheet shows it as text instead of reading it as a
+formula. The names stored in Dispatcharr are not changed, and numbers such as
+scores are written as plain numbers. The CSV download from the HTML report
+follows the same rule.
+
 The preamble is in two parts.
 
 **What this run did** comes first: which action wrote the file, how many rows the
