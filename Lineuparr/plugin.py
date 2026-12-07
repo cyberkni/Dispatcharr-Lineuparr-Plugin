@@ -4363,7 +4363,14 @@ class Plugin:
         }
 
     def _do_full_sync(self, settings, logger):
-        """Background thread for full sync."""
+        """Run the five steps in order and return a result that says how they went.
+
+        A failed group, channel or stream step stops the run with an error result,
+        because each later step works on what the earlier one built. A failed EPG or
+        logo step is reported and the run goes on, ending as a warning. The result is
+        always a dict, so the 0.34 task banner shows a stopped run in red rather than
+        turning a missing result into a green "Finished.".
+        """
         # Sub-steps each call _trigger_frontend_refresh; suppress those so a
         # Full Sync emits exactly one channel-list refresh, at the end.
         self._suppress_refresh = True
@@ -4380,86 +4387,58 @@ class Plugin:
                 "message": "🚀 Full sync started..."
             })
 
-            # Step 1: Sync groups
-            if self._stop_event.is_set():
-                logger.info(f"{LOG_PREFIX} Full sync cancelled.")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Full sync cancelled."})
-                return action_result("warning", "Full Sync was cancelled before it finished.")
-            logger.info(f"{LOG_PREFIX} Step 1/5: Syncing groups...")
-            send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 1/5: Syncing groups..."})
-            result = self._sync_groups(settings, logger)
-            if result["status"] == "error":
-                logger.error(f"{LOG_PREFIX} Full sync aborted at groups: {result_text(result)}")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Full sync aborted: {result_text(result)}"})
-                return
-            logger.info(f"{LOG_PREFIX} Step 1/5 complete: {result_text(result)}")
-            send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Step 1/5 complete: {result_text(result)}"})
+            # (label, progress text, action, available, stops the run on error)
+            steps = [
+                ("groups", "Syncing groups...", self._sync_groups, True, True),
+                ("channels", "Syncing channels...", self._sync_channels, True, True),
+                ("stream matching", "Matching streams...", self._apply_stream_match, True, True),
+                ("EPG matching", "Matching EPG data...", self._apply_epg_match, _EPG_AVAILABLE, False),
+                ("logos", "Assigning logos...", self._apply_logo_match, _LOGO_AVAILABLE, False),
+            ]
+            total = len(steps)
+            problems = []
 
-            # Step 2: Sync channels
-            if self._stop_event.is_set():
-                logger.info(f"{LOG_PREFIX} Full sync cancelled.")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Full sync cancelled."})
-                return action_result("warning", "Full Sync was cancelled before it finished.")
-            logger.info(f"{LOG_PREFIX} Step 2/5: Syncing channels...")
-            send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 2/5: Syncing channels..."})
-            result = self._sync_channels(settings, logger)
-            if result["status"] == "error":
-                logger.error(f"{LOG_PREFIX} Full sync aborted at channels: {result_text(result)}")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Full sync aborted: {result_text(result)}"})
-                return
-            if result["status"] == "warning":
-                logger.warning(f"{LOG_PREFIX} Step 2/5 complete with warnings: {result_text(result)}")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Step 2/5 complete (some failures): {result_text(result)}"})
-            else:
-                logger.info(f"{LOG_PREFIX} Step 2/5 complete: {result_text(result)}")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Step 2/5 complete: {result_text(result)}"})
+            for number, (label, doing, action, available, stops_run) in enumerate(steps, 1):
+                if self._stop_event.is_set():
+                    logger.info(f"{LOG_PREFIX} Full sync cancelled.")
+                    send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Full sync cancelled."})
+                    return action_result("warning", "Full Sync was cancelled before it finished.")
+                step = f"Step {number}/{total}"
+                if not available:
+                    logger.info(f"{LOG_PREFIX} {step}: Skipped ({label} not available)")
+                    send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"{step}: Skipped ({label} not available)"})
+                    continue
 
-            # Step 3: Match streams
-            if self._stop_event.is_set():
-                logger.info(f"{LOG_PREFIX} Full sync cancelled.")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Full sync cancelled."})
-                return action_result("warning", "Full Sync was cancelled before it finished.")
-            logger.info(f"{LOG_PREFIX} Step 3/5: Matching streams...")
-            send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 3/5: Matching streams..."})
-            result = self._apply_stream_match(settings, logger)
-            logger.info(f"{LOG_PREFIX} Step 3/5 complete: {result_text(result)}")
-            send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Step 3/5 complete: {result_text(result)}"})
+                logger.info(f"{LOG_PREFIX} {step}: {doing}")
+                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"{step}: {doing}"})
+                result = action(settings, logger)
+                status = result.get("status") if isinstance(result, dict) else "error"
+                text = result_text(result, "the step returned no result")
 
-            # Step 4: Match EPG
-            if self._stop_event.is_set():
-                logger.info(f"{LOG_PREFIX} Full sync cancelled.")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Full sync cancelled."})
-                return action_result("warning", "Full Sync was cancelled before it finished.")
-            if _EPG_AVAILABLE:
-                logger.info(f"{LOG_PREFIX} Step 4/5: Matching EPG data...")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 4/5: Matching EPG data..."})
-                result = self._apply_epg_match(settings, logger)
-                logger.info(f"{LOG_PREFIX} Step 4/5 complete: {result_text(result)}")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Step 4/5 complete: {result_text(result)}"})
-            else:
-                logger.info(f"{LOG_PREFIX} Step 4/5: Skipped (EPG models not available)")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 4/5: Skipped (EPG not available)"})
-
-            # Step 5: Assign logos
-            if self._stop_event.is_set():
-                logger.info(f"{LOG_PREFIX} Full sync cancelled.")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Full sync cancelled."})
-                return action_result("warning", "Full Sync was cancelled before it finished.")
-            if _LOGO_AVAILABLE:
-                logger.info(f"{LOG_PREFIX} Step 5/5: Assigning logos...")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 5/5: Assigning logos..."})
-                result = self._apply_logo_match(settings, logger)
-                logger.info(f"{LOG_PREFIX} Step 5/5 complete: {result_text(result)}")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"Step 5/5 complete: {result_text(result)}"})
-            else:
-                logger.info(f"{LOG_PREFIX} Step 5/5: Skipped (Logo model not available)")
-                send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": "Step 5/5: Skipped (Logo model not available)"})
+                if status == "error" and stops_run:
+                    logger.error(f"{LOG_PREFIX} Full sync aborted at {label}: {text}")
+                    send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"❌ Full sync aborted at {step} ({label}): {text}"})
+                    return action_result("error", f"Full Sync stopped at {step} ({label}): {text}")
+                if status in ("error", "warning"):
+                    problems.append(f"{label}: {text}")
+                    logger.warning(f"{LOG_PREFIX} {step} finished with problems: {text}")
+                    send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"{step} finished with problems: {text}"})
+                else:
+                    logger.info(f"{LOG_PREFIX} {step} complete: {text}")
+                    send_websocket_update('updates', 'update', {"type": "plugin", "plugin": "Lineuparr", "message": f"{step} complete: {text}"})
 
             elapsed = time.time() - sync_start
             elapsed_str = ProgressTracker._format_eta_static(elapsed)
-            logger.info(f"{LOG_PREFIX} === FULL SYNC COMPLETE ({elapsed_str}) ===")
             self._suppress_refresh = False
             self._trigger_frontend_refresh(logger)
+            if problems:
+                logger.warning(f"{LOG_PREFIX} === FULL SYNC FINISHED WITH PROBLEMS ({elapsed_str}) ===")
+                send_websocket_update('updates', 'update', {
+                    "type": "plugin", "plugin": "Lineuparr",
+                    "message": f"⚠️ FULL SYNC FINISHED WITH PROBLEMS in {elapsed_str}: {'; '.join(problems)}"
+                })
+                return action_result("warning", f"Full Sync finished in {elapsed_str} with problems: {'; '.join(problems)}")
+            logger.info(f"{LOG_PREFIX} === FULL SYNC COMPLETE ({elapsed_str}) ===")
             send_websocket_update('updates', 'update', {
                 "type": "plugin", "plugin": "Lineuparr",
                 "message": f"✅ FULL SYNC COMPLETE in {elapsed_str}!"
