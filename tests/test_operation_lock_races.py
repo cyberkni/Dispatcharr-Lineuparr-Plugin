@@ -213,3 +213,22 @@ def test_workers_in_separate_processes_never_hold_it_together(tmp_path):
     for (_, prev_end), (start, _) in itertools.pairwise(held):
         assert start >= prev_end, "two processes held the lock at the same time"
     assert not os.path.exists(lock_path)
+
+
+def test_the_guard_file_is_never_deleted(lock_file):
+    # Unlinking a file that workers flock would let two of them lock different inodes
+    # under one name. Take, renew, stale takeover and both kinds of release keep it.
+    guard = lock_file + ".guard"
+    holder = Plugin()
+    assert holder._acquire_lock(LOGGER)
+    inode = os.stat(guard).st_ino
+    holder._refresh_lock_file(lock_file, owner(lock_file), LOGGER)
+    stall(lock_file, STALE)
+    taker = Worker()
+    taker.start()
+    assert taker.took.wait(5) and taker.got is True
+    holder._release_lock(LOGGER)  # no longer the owner: leaves the taker's lock
+    taker.finish.set()
+    taker.join(5)
+    assert not os.path.exists(lock_file)
+    assert os.stat(guard).st_ino == inode
