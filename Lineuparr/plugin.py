@@ -197,6 +197,9 @@ class PluginConfig:
         "US": "united-states",
         "CA": "canada",
         "GB": "united-kingdom",
+        # Lineup files name the United Kingdom UK_..., not GB_.
+        "UK": "united-kingdom",
+        "NL": "netherlands",
         "AU": "australia",
         "DE": "germany",
         "FR": "france",
