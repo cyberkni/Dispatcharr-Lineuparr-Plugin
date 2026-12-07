@@ -1355,6 +1355,46 @@ class Plugin:
             return f"{prefix}: {category}"
         return category
 
+    def _delete_lineup_channels(self, empty_channels, lineup, prefix, logger):
+        """Delete the empty channels this lineup defines and return how many.
+
+        A group is found by name, and Sync adopts a group that already has its
+        name, so a group Lineuparr uses can also hold channels someone made by
+        hand. With the prefix set to none the groups are plain category names
+        such as "News", which may well be the user's own. Only a channel whose
+        name and group match a lineup entry, as Sync names and places it, is
+        deleted. The other empty channels are left and named in the log.
+        """
+        owned = {}
+        for category, entries in lineup["categories"].items():
+            owned.setdefault(self._make_group_name(prefix, category), set()).update(
+                entry["name"] for entry in entries)
+        group_names = {g["id"]: g["name"] for g in ChannelGroup.objects.all().values("id", "name")}
+
+        to_delete, kept = {}, []
+        for row in empty_channels.values("name", "channel_group_id"):
+            group_id = row["channel_group_id"]
+            if row["name"] in owned.get(group_names.get(group_id), ()):
+                to_delete.setdefault(group_id, set()).add(row["name"])
+            else:
+                kept.append(row["name"])
+
+        deleted = 0
+        for group_id, names in to_delete.items():
+            channels = empty_channels.filter(channel_group_id__in=[group_id], name__in=sorted(names))
+            count = channels.count()
+            if count:
+                channels.delete()
+                deleted += count
+        if deleted:
+            logger.info(f"{LOG_PREFIX} Cleanup: removed {deleted} channels with no streams")
+        if kept:
+            logger.info(
+                f"{LOG_PREFIX} Cleanup: kept {len(kept)} channel(s) with no streams that this "
+                f"lineup does not name: {', '.join(sorted(kept)[:20])}"
+                f"{' and more' if len(kept) > 20 else ''}")
+        return deleted
+
     def _resolve_m3u_sources(self, settings, logger):
         """Resolve M3U source names to account IDs. Returns (valid_ids, m3u_priority_map, warnings)."""
         m3u_str = (settings.get("m3u_sources") or "").strip()
@@ -3932,8 +3972,7 @@ class Plugin:
                 ).filter(stream_count=0)
                 cleanup_count = empty_channels.count()
                 if cleanup_count > 0:
-                    empty_channels.delete()
-                    logger.info(f"{LOG_PREFIX} Cleanup: removed {cleanup_count} channels with no streams")
+                    cleanup_count = self._delete_lineup_channels(empty_channels, lineup, prefix, logger)
 
             if not dry_run:
                 self._trigger_frontend_refresh(logger)
