@@ -2487,6 +2487,21 @@ class Plugin:
             log.warning(f"{LOG_PREFIX} Could not record the channel tally: {exc}")
             return False
 
+    @staticmethod
+    def _csv_safe_rows(rows):
+        """Copies of the rows with formula shaped text cells neutralised.
+
+        Stream names come from the M3U provider, so a name like =HYPERLINK(...)
+        could otherwise be read as a formula when the file is imported into a
+        spreadsheet. Only the file is
+        changed: the caller's rows, and the names stored in Dispatcharr, keep
+        their text. Numbers and empty cells pass through, so a score stays a
+        number in the file.
+        """
+        return [{key: reports._csv_safe(value) if isinstance(value, str) else value
+                 for key, value in row.items()}
+                for row in rows]
+
     def _export_csv(self, filename, rows, fieldnames, logger, settings=None,
                     action_name="Unknown", summary=None):
         """Export data to CSV in the exports directory, under a commented preamble.
@@ -2509,7 +2524,7 @@ class Plugin:
                     f.write(line + "\r\n")
                 writer = csv.DictWriter(f, fieldnames=fieldnames)
                 writer.writeheader()
-                writer.writerows(rows)
+                writer.writerows(self._csv_safe_rows(rows))
             logger.info(f"{LOG_PREFIX} Exported CSV: {filepath} ({len(rows)} rows)")
             # Tidy up here rather than on a schedule: files only accumulate when
             # one is written, so pruning at that moment keeps the directory
