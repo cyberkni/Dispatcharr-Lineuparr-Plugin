@@ -167,6 +167,9 @@ this is safe at any time. Recommended.
 channels with the right numbers, matches streams, assigns EPG data, assigns
 logos, enables the channels in the selected profiles, and removes channels that
 matched no streams. See [Unmatched channel cleanup](#unmatched-channel-cleanup).
+If the group, channel or stream step fails, Full Sync stops there and shows the
+error. A failed EPG or logo step lets it finish, and it ends as a warning that
+names the step.
 
 ---
 
