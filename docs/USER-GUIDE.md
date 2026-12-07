@@ -277,7 +277,8 @@ Only** (or **Full Sync**).
 If another tool orders your streams, run it after Lineuparr, or turn off **Order
 Matched Streams by Quality**, because a run with Preserve Existing Streams off
 replaces the existing order. **Re-sort Streams by Quality** only changes the order
-and never adds or removes a stream.
+and never adds or removes a stream. It ranks by the same quality and **M3U Sources**
+priority as a stream match, so a source-first order stays source-first.
 
 ---
 

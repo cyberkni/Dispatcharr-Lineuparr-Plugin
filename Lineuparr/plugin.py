@@ -4291,42 +4291,49 @@ class Plugin:
         if not lineuparr_group_ids:
             return {"status": "error", "error": "No Lineuparr channel groups found. Run Full Sync first."}
 
-        # Get all channels in Lineuparr groups that have streams attached
-        channels_with_streams = Channel.objects.filter(
-            channel_group_id__in=lineuparr_group_ids
-        ).prefetch_related('channelstream_set__stream').all()
+        # The order Apply Stream Match produced ranks by M3U source priority as well
+        # as quality, so the re-sort must use the same priorities. With every stream
+        # at 999, a source-first ordering came back as quality alone.
+        if not self._acquire_lock(logger):
+            return {"status": "error", "error": "Another operation is in progress. Try again later."}
+        try:
+            _valid_ids, priority_map, _warnings = self._resolve_m3u_sources(settings, logger)
 
-        resorted = 0
-        for channel in channels_with_streams:
-            cs_entries = list(channel.channelstream_set.select_related('stream').all())
-            if len(cs_entries) <= 1:
-                continue  # Nothing to sort
+            channels = Channel.objects.filter(
+                channel_group_id__in=lineuparr_group_ids
+            ).prefetch_related('channelstream_set__stream')
 
-            # Build stream dicts with stats for sorting
-            stream_dicts = []
-            for cs in cs_entries:
-                s = cs.stream
-                stats = s.stream_stats if s.stream_stats else {}
-                stream_dicts.append({
-                    'cs_id': cs.id,
-                    'name': s.name,
-                    '_stream_stats': stats,
-                    '_m3u_priority': 999,
-                })
+            resorted = 0
+            total_channels = 0
+            for channel in channels:
+                cs_entries = sorted(channel.channelstream_set.all(), key=lambda cs: cs.order)
+                if cs_entries:
+                    total_channels += 1
+                if len(cs_entries) <= 1:
+                    continue  # Nothing to sort
 
-            # Sort by quality
-            sorted_streams = self._sort_streams_by_quality(stream_dicts, prioritize_quality)
+                stream_dicts = []
+                for cs in cs_entries:
+                    s = cs.stream
+                    stream_dicts.append({
+                        'cs_id': cs.id,
+                        'name': s.name,
+                        '_stream_stats': s.stream_stats or {},
+                        '_m3u_priority': priority_map.get(s.m3u_account_id, 999),
+                    })
 
-            # Check if order actually changed
-            old_order = [sd['cs_id'] for sd in stream_dicts]
-            new_order = [sd['cs_id'] for sd in sorted_streams]
-            if old_order != new_order:
-                # Update order fields
-                for idx, sd in enumerate(sorted_streams):
-                    ChannelStream.objects.filter(id=sd['cs_id']).update(order=idx)
-                resorted += 1
+                sorted_streams = self._sort_streams_by_quality(stream_dicts, prioritize_quality)
 
-        total_channels = len([c for c in channels_with_streams if c.channelstream_set.count() > 0])
+                old_order = [sd['cs_id'] for sd in stream_dicts]
+                new_order = [sd['cs_id'] for sd in sorted_streams]
+                if old_order != new_order:
+                    with transaction.atomic():
+                        for idx, sd in enumerate(sorted_streams):
+                            ChannelStream.objects.filter(id=sd['cs_id']).update(order=idx)
+                    resorted += 1
+        finally:
+            self._release_lock(logger)
+
         msg = f"Re-sorted streams for {resorted} channels (out of {total_channels} with streams)."
         if resorted == 0:
             msg = f"All {total_channels} channels already in optimal order."
