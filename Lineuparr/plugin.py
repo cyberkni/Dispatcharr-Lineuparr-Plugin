@@ -2040,27 +2040,67 @@ class Plugin:
         return raw, (datetime.now() - lock_time).total_seconds() / 60, owner
 
     def _start_lock_heartbeat(self, paths, token, logger):
-        """Refresh the timestamp of each held lock file until the returned event is set."""
+        """Refresh the timestamp of each held lock file until the returned event is set.
+
+        A beat that finds a lock gone, or carrying another operation's token, means
+        another worker has taken it over: this run's timestamp looked stale to it,
+        because the clock stepped forward or the beats stopped for the length of the
+        timeout. Nothing in Dispatcharr's tables can fence out the old holder, so the
+        heartbeat stops this run at its next channel instead of leaving it to change
+        channels alongside the new owner. Refreshes that keep failing are treated the
+        same once the lock could have gone stale, and so is a beat that raises, since
+        a dead heartbeat would let the lock go stale unnoticed.
+        """
         stop = threading.Event()
+        # Measured on the monotonic clock: a step of the wall clock must not end the run.
+        give_up_after = (PluginConfig.OPERATION_LOCK_TIMEOUT_MINUTES * 60
+                         - self.OPERATION_LOCK_HEARTBEAT_SECONDS)
+
+        def give_up(reason):
+            # _release_lock sets stop before it removes the files, so a lock this run
+            # has just released is never mistaken for one it lost.
+            if stop.is_set():
+                return
+            logger.error(f"{LOG_PREFIX} {reason}; stopping this operation at its next step")
+            self._stop_event.set()
+            stop.set()
 
         def beat():
-            while not stop.wait(self.OPERATION_LOCK_HEARTBEAT_SECONDS):
-                for path in paths:
-                    self._refresh_lock_file(path, token, logger)
+            refreshed_at = time.monotonic()
+            try:
+                while not stop.wait(self.OPERATION_LOCK_HEARTBEAT_SECONDS):
+                    results = [self._refresh_lock_file(path, token, logger) for path in paths]
+                    if False in results:
+                        give_up("Another operation has taken over the operation lock")
+                        return
+                    if all(results):
+                        refreshed_at = time.monotonic()
+                    elif time.monotonic() - refreshed_at >= give_up_after:
+                        give_up("The operation lock could not be refreshed for "
+                                f"{time.monotonic() - refreshed_at:.0f}s and may have been taken over")
+                        return
+            except Exception as e:
+                give_up(f"The operation lock heartbeat failed: {e}")
 
         threading.Thread(target=beat, name="lineuparr-lock-heartbeat", daemon=True).start()
         return stop
 
     def _refresh_lock_file(self, lock_file, token, logger):
-        """Rewrite lock_file with the current time if it still carries token."""
+        """Rewrite lock_file with the current time if it still carries token.
+
+        True if it was refreshed, False if the lock is gone or carries another
+        token, None if it could not be read or written.
+        """
         try:
             with self._lock_guard(lock_file):
                 seen = self._read_lock_file(lock_file)
                 if seen is None or seen[2] != token:
-                    return
+                    return False
                 self._write_lock_file(lock_file, token)
+                return True
         except OSError as e:
             logger.error(f"{LOG_PREFIX} Failed to refresh lock: {e}")
+            return None
 
     def _release_lock(self, logger):
         """Release the operation lock on every path it is kept at, if this thread still holds it."""
