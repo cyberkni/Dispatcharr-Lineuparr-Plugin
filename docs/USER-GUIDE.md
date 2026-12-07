@@ -210,9 +210,13 @@ lineup regardless of that setting.
 
 ## Unmatched channel cleanup
 
-After stream matching, **Full Sync** and **Apply Stream Match Only** delete any
-channel in a Lineuparr-managed group that ended up with zero streams. This keeps
-the channel list free of lineup entries your source does not carry.
+After stream matching, **Full Sync** and **Apply Stream Match Only** delete the
+lineup's channels that ended up with zero streams. This keeps the channel list
+free of lineup entries your source does not carry. A channel is deleted only
+when its name and group are the ones Sync gives a lineup entry, so an empty
+channel you added yourself is kept, even in a group Lineuparr uses or, with the
+prefix set to `none`, in a group such as `News` that you already had. The
+container log names the empty channels it kept.
 
 Two things bound it:
 
