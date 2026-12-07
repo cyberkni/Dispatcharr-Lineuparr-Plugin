@@ -712,7 +712,7 @@ could not reach the server, the plugin keeps the id and retries.
 | Channels-created tally | `/data/plugins/_data/lineuparr/lineuparr_channel_counts.jsonl`, one line per finished sync, summed by the Channels Created badge on the README |
 | Usage report state | `/data/plugins/_data/lineuparr/usage/lineuparr/`: the install id and the timing files of the usage report (install_id, sent, backoff, disabled, delete_backoff, lock). To start a new id, untick Share anonymous usage counts and let an action finish so the server deletes this install's figures; deleting the folder instead leaves the old figures on the server, and the new id sends the full total again, so the badge counts it twice |
 | Private state (saved state, progress) | `/data/plugins/_data/lineuparr/`, named for the plugin key; see [Where Lineuparr keeps its files](../README.md#where-lineuparr-keeps-its-files) in the README |
-| Operation lock | `/data/plugins/_data/lineuparr.operation.lock`, beside the data folder |
+| Operation lock | `/data/plugins/_data/lineuparr.operation.lock`, beside the data folder. A running operation refreshes it every minute and removes it only while it still holds it, so a run of any length keeps it. One that stopped without removing it, such as after a crash, holds it for at most 10 minutes |
 | Plugin directory | `/data/plugins/lineuparr/` inside the Dispatcharr data volume |
 | Lineup files | the same plugin directory, named `{CC}_{Provider}_lineup.json` |
 | Logs | `docker logs dispatcharr \| grep "Lineuparr"` |
