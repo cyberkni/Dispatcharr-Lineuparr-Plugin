@@ -148,21 +148,3 @@ def test_an_unreadable_lock_is_aged_by_its_file_time(lock_file):
     old = time.time() - (PluginConfig.OPERATION_LOCK_TIMEOUT_MINUTES + 1) * 60
     os.utime(lock_file, (old, old))
     assert Plugin()._acquire_lock(LOGGER) is True, "an old damaged file must not block forever"
-
-
-def test_a_stale_lock_renewed_during_takeover_is_put_back(lock_file, monkeypatch):
-    with open(lock_file, "w") as f:
-        json.dump({"timestamp": "2000-01-01T00:00:00", "action": "lineuparr", "owner": "a"}, f)
-    real_rename = os.rename
-
-    def renewed_then_rename(src, dst):
-        # The holder's heartbeat lands between the stale read and the rename.
-        with open(src, "w") as f:
-            json.dump({"timestamp": datetime.now().isoformat(), "action": "lineuparr",
-                       "owner": "a"}, f)
-        real_rename(src, dst)
-
-    monkeypatch.setattr(plugin_module.os, "rename", renewed_then_rename)
-    assert Plugin()._acquire_lock(LOGGER) is False
-    assert read(lock_file)["owner"] == "a"
-    assert [n for n in os.listdir(os.path.dirname(lock_file)) if ".stale." in n] == []
