@@ -317,18 +317,21 @@ class _StopSignal:
 
     Dispatcharr 0.34 calls stop() in its web process but runs actions inside a
     Celery worker, so a flag held in memory never reached the loop it was meant to
-    stop. request() leaves the time of the request in a file every process can
-    read, and is_set() is true for an operation that started no later than that
-    time. A later operation is not affected, so the file is never removed and two
-    processes never race to clear it. The time is written into the file rather
-    than read from its modification time, because the kernel stamps files from a
-    coarser clock and could date a request before an operation it followed.
+    stop. request() leaves a new random id in a file every process can read.
+    clear(), which every operation calls as it starts, notes the id in the file
+    then, and is_set() is true once the file holds a different one. A request made
+    before an operation started therefore never cancels it, the file is never
+    removed, and two processes never race to clear it. Ids are compared for
+    change, never ordered by time, so a step of the system clock can neither
+    cancel later operations nor hide a request from a running one.
     """
+
+    _ID_LENGTH = 32  # hex digits of a 16-byte id
 
     def __init__(self, request_file=_stop_request_file):
         self._local = threading.Event()
         self._request_file = request_file
-        self._since_ns = time.time_ns()
+        self._seen = self._current_request()
 
     def set(self):
         self._local.set()
@@ -336,14 +339,13 @@ class _StopSignal:
     def clear(self):
         """Called as an operation starts: earlier requests no longer apply."""
         self._local.clear()
-        self._since_ns = time.time_ns()
+        self._seen = self._current_request()
 
     def is_set(self):
         if self._local.is_set():
             return True
-        requested = self._requested_at()
-        # A request in the same clock reading as the start still counts.
-        return requested is not None and requested >= self._since_ns
+        current = self._current_request()
+        return current is not None and current != self._seen
 
     def request(self):
         """Ask every process to stop the operation it is running now. Raises OSError."""
@@ -351,7 +353,9 @@ class _StopSignal:
         fd, tmp = tempfile.mkstemp(prefix=".stop.", dir=os.path.dirname(path) or ".")
         try:
             with os.fdopen(fd, "w") as f:
-                f.write(str(time.time_ns()))
+                # From the OS, not the random module: Celery forks its workers,
+                # and forked copies of one random state would repeat ids.
+                f.write(os.urandom(self._ID_LENGTH // 2).hex())
             # mkstemp makes the file readable by its owner only; workers running
             # as another user must be able to read the request.
             os.chmod(tmp, 0o644)
@@ -363,12 +367,16 @@ class _StopSignal:
                 pass
             raise
 
-    def _requested_at(self):
+    def _current_request(self):
+        """The id in the request file, or None if there is none or it is not one."""
         try:
             with open(self._request_file(), encoding="ascii") as f:
-                return int(f.read().strip())
+                text = f.read().strip()
         except (OSError, ValueError):
             return None
+        if len(text) != self._ID_LENGTH or any(c not in "0123456789abcdef" for c in text):
+            return None
+        return text
 
 
 def _forward_task_progress(action_id, percent, message):

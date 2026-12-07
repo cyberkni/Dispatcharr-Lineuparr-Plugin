@@ -9,6 +9,7 @@ plugin was disabled and then deleted the channels it had not matched.
 import logging
 import multiprocessing
 import os
+import random
 import threading
 import time
 
@@ -58,17 +59,75 @@ def test_a_stop_before_an_operation_starts_does_not_cancel_it(lock_file):
     assert not later._stop_event.is_set()
 
 
-def test_a_request_in_the_same_clock_reading_as_the_start_still_stops_it(lock_file, monkeypatch):
-    monkeypatch.setattr(plugin_module.time, "time_ns", lambda: 1_700_000_000_000_000_000)
+def _clock_stepped(monkeypatch, seconds):
+    """Step the system clock as an NTP correction or a resumed VM would."""
+    real = time.time_ns
+    monkeypatch.setattr(plugin_module.time, "time_ns", lambda: real() + seconds * 10**9)
+    monkeypatch.setattr(plugin_module.time, "time", lambda: real() / 1e9 + seconds)
+
+
+@pytest.mark.parametrize("step", [-3600, 3600])
+def test_a_clock_step_after_a_stop_does_not_cancel_later_operations(lock_file, monkeypatch, step):
+    Plugin().stop({"reason": "disable", "logger": LOGGER})
+    _clock_stepped(monkeypatch, step)
+    later = _running()
+    assert not later._stop_event.is_set()
+
+
+@pytest.mark.parametrize("step", [-3600, 3600])
+def test_a_stop_after_a_clock_step_still_reaches_a_running_operation(lock_file, monkeypatch, step):
     worker = _running()
+    _clock_stepped(monkeypatch, step)
     Plugin().stop({"reason": "disable", "logger": LOGGER})
     assert worker._stop_event.is_set()
 
 
-def test_the_time_in_the_request_decides_not_the_file_timestamp(lock_file):
+def test_the_file_timestamp_plays_no_part(lock_file):
+    Plugin().stop({"reason": "disable", "logger": LOGGER})
+    later = _running()
+    os.utime(lock_file + ".stop", (4_000_000_000, 4_000_000_000))  # stamped far in the future
+    assert not later._stop_event.is_set()
     worker = _running()
     Plugin().stop({"reason": "disable", "logger": LOGGER})
-    os.utime(lock_file + ".stop", (1, 1))  # a file stamped long before the operation
+    os.utime(lock_file + ".stop", (1, 1))  # stamped long before the operation
+    assert worker._stop_event.is_set()
+
+
+def test_two_stops_at_once_each_reach_the_running_operation(lock_file):
+    worker = _running()
+    barrier = threading.Barrier(2)
+
+    def stop():
+        barrier.wait()
+        Plugin().stop({"reason": "disable", "logger": LOGGER})
+
+    threads = [threading.Thread(target=stop) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert worker._stop_event.is_set()
+    leftovers = [n for n in os.listdir(os.path.dirname(lock_file)) if n.startswith(".stop.")]
+    assert leftovers == []
+
+
+def test_every_request_gets_a_new_id_even_from_identical_random_states(lock_file):
+    # Forked workers share the random module's state; the ids must not.
+    ids = set()
+    for _ in range(3):
+        random.seed(7)
+        Plugin().stop({"reason": "disable", "logger": LOGGER})
+        with open(lock_file + ".stop") as f:
+            ids.add(f.read())
+    assert len(ids) == 3
+
+
+def test_a_request_seen_at_the_start_and_then_unreadable_stops_nothing(lock_file):
+    Plugin().stop({"reason": "disable", "logger": LOGGER})
+    worker = _running()
+    os.remove(lock_file + ".stop")
+    assert not worker._stop_event.is_set()
+    Plugin().stop({"reason": "disable", "logger": LOGGER})
     assert worker._stop_event.is_set()
 
 
@@ -92,7 +151,7 @@ def test_stop_never_raises_when_the_request_cannot_be_written(tmp_path, monkeypa
     assert "Could not ask a running operation in another process to stop" in caplog.text
 
 
-@pytest.mark.parametrize("content", ["", "not a number", "12abc"])
+@pytest.mark.parametrize("content", ["", "not a number", "12abc", "1765084800000000000", "G" * 32])
 def test_an_unreadable_request_stops_nothing(lock_file, content):
     worker = _running()
     with open(lock_file + ".stop", "w") as f:
