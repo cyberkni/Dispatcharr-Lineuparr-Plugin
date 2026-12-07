@@ -129,7 +129,9 @@ def test_the_lock_file_keeps_the_previous_release_fields(lock_file):
     data = read(lock_file)
     assert data["action"] == "lineuparr"
     datetime.fromisoformat(data["timestamp"])
-    assert os.stat(lock_file).st_mode & 0o077 == 0
+    # Readable by every user, as the previous release's file was: a worker running
+    # as another user must still be able to read who holds it and since when.
+    assert os.stat(lock_file).st_mode & 0o044 == 0o044
 
 
 def test_a_lock_from_the_previous_release_is_not_released_by_this_one(lock_file):

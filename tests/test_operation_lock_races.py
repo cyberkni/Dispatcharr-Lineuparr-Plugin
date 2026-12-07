@@ -232,3 +232,38 @@ def test_the_guard_file_is_never_deleted(lock_file):
     taker.join(5)
     assert not os.path.exists(lock_file)
     assert os.stat(guard).st_ino == inode
+
+
+def test_a_guard_file_this_user_cannot_write_still_serializes(lock_file):
+    # An action run as root through docker exec leaves a guard file the workers do not
+    # own. The guard is never deleted, so if they could not use it every operation would
+    # be refused from then on. A read-only open still takes the flock.
+    guard = lock_file + ".guard"
+    with open(guard, "w"):
+        pass
+    os.chmod(guard, 0o444)
+    try:
+        holder = Plugin()
+        assert holder._acquire_lock(LOGGER)
+        assert Plugin()._acquire_lock(LOGGER) is False
+        holder._release_lock(LOGGER)
+        assert not os.path.exists(lock_file)
+        with Plugin._lock_guard(lock_file):
+            other = Worker()
+            other.start()
+            assert not other.took.wait(0.3)  # held out while the guard is taken
+        assert other.took.wait(5) and other.got is True
+        other.finish.set()
+        other.join(5)
+    finally:
+        os.chmod(guard, 0o644)
+
+
+def test_new_lock_and_guard_files_are_readable_by_every_user(lock_file):
+    holder = Plugin()
+    assert holder._acquire_lock(LOGGER)
+    try:
+        for path in (lock_file, lock_file + ".guard"):
+            assert os.stat(path).st_mode & 0o044 == 0o044, path
+    finally:
+        holder._release_lock(LOGGER)

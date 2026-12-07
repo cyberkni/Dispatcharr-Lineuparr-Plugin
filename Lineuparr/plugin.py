@@ -4,6 +4,7 @@ Mirror real-world provider channel lineups by creating groups, channels,
 and fuzzy-matching IPTV streams to them.
 """
 
+import contextlib
 import copy
 import logging
 import json
@@ -1933,6 +1934,7 @@ class Plugin:
         return True
 
     @staticmethod
+    @contextlib.contextmanager
     def _lock_guard(lock_file):
         """Serialize every change to lock_file across workers: take, renew, release.
 
@@ -1941,8 +1943,32 @@ class Plugin:
         another worker has just taken over, and a takeover cannot overwrite a lock its
         holder has just renewed. It is a flock held for microseconds, retried with a
         sleep that yields the gevent hub, and the kernel drops it if the process dies.
+
+        The guard file is never deleted, so it must stay usable by every process that
+        runs the plugin. Dispatcharr's workers run as one user, but an action started
+        through docker exec runs as root. The file is created readable by everyone,
+        and a process that cannot open it for writing opens it read-only: flock needs
+        no write access.
         """
-        return storage._ps._lock(lock_file + ".guard")
+        fcntl = storage._ps.fcntl
+        if fcntl is None:
+            yield
+            return
+        path = lock_file + ".guard"
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except PermissionError:
+            fd = os.open(path, os.O_RDONLY)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.01)
+            yield
+        finally:
+            os.close(fd)
 
     def _acquire_one_lock(self, lock_file, token, logger):
         """Take one lock file with the timestamp protocol the previous release uses. True if taken."""
@@ -1974,7 +2000,7 @@ class Plugin:
     def _create_lock_file(cls, lock_file, token):
         """Create lock_file for token if it does not exist. False if it already does."""
         try:
-            fd = os.open(lock_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(lock_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
             return False
         with os.fdopen(fd, "w") as f:
@@ -1985,7 +2011,7 @@ class Plugin:
     def _write_lock_file(cls, lock_file, token):
         """Replace lock_file with a fresh one for token, in one rename."""
         tmp = f"{lock_file}.{token}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
         with os.fdopen(fd, "w") as f:
             f.write(cls._lock_body(token))
         os.replace(tmp, lock_file)
